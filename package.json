@@ -1,0 +1,12 @@
+{
+  "name": "lusu-upass-v2",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LUSU U-Pass badge activation pipeline (standalone Apps Script). Replaces the frozen legacy container-bound script.",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "push": "clasp push",
+    "pull": "clasp pull"
+  },
+  "license": "UNLICENSED"
+}

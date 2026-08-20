@@ -1,0 +1,146 @@
+/**
+ * LUSU U-Pass — configuration.
+ *
+ * IDs and tunables come from Script Properties so the SAME code can run
+ * against the staging spreadsheet or production by changing one property.
+ * Nothing secret is ever committed here.
+ *
+ * Set properties via: Project Settings -> Script Properties, or setupProperties_().
+ */
+
+/**
+ * MASTER WRITE SWITCH — the core safety interlock.
+ *
+ * While false, this system physically cannot modify UPass_Master_list. It may
+ * read the master and it may write its own tabs (Badges, ActivationLog,
+ * DataQuality, ...), which the frozen legacy script cannot see and is therefore
+ * unaffected by.
+ *
+ * This is a SOURCE constant, not a Script Property, deliberately: flipping it
+ * requires a code change, a review and a push, all recorded in git. A property
+ * could be toggled from a settings pane with no trace.
+ *
+ * Flip to true ONLY at Phase 5 cutover, after the export has produced output
+ * byte-identical to the legacy script for a full week.
+ */
+var MASTER_WRITE_ENABLED = false;
+
+/** Defaults. Any key here can be overridden by a Script Property of the same name. */
+var CONFIG_DEFAULTS_ = {
+  // --- Spreadsheet wiring -------------------------------------------------
+  MASTER_SPREADSHEET_ID: '',                     // REQUIRED. Staging during development.
+  MASTER_SHEET_NAME: 'UPass_Master_list',
+  SOURCE_SPREADSHEET_ID: '',                     // Registrar weekly-tab workbook.
+
+  // Tabs never treated as a registrar source. Matched with normalize_(), unlike
+  // the legacy code which compared raw lowercase and so never actually matched
+  // 'UPass_Master_list' against its 'Master_list' entry.
+  EXCLUDE_TABS: [
+    'UPass_Master_list', 'Run Log', 'Processed Tabs', 'Template',
+    'MASTER', 'Master', 'Master_list', 'Badges', 'ActivationLog',
+    'ExportHistory', 'InboxFiles', 'DataQuality', 'AuditLog'
+  ],
+  // Sheet IDs (gid) never ingested — the scratch/pimid paste tab. Excluded by
+  // ID because names get renamed and the tab holds several conflicting schemas.
+  EXCLUDE_SHEET_IDS: [],
+
+  // --- Master list columns (bound by NAME, never by index) ----------------
+  COL_STUDENT_ID: 'Student ID',
+  COL_FIRST_NAME: 'First Name',
+  COL_LAST_NAME: 'Last Name',
+  COL_SLBUS: 'SLBUS',                            // Thunder Bay bus levy — QUALIFYING
+  COL_SLBUO: 'SLBUO',                            // Orillia bus levy — NOT qualifying
+  COL_STATUS: 'Status',
+  COL_CAMPUS: 'Campus',
+  COL_LEVEL: 'Level',
+  COL_ENROL_TYPE: 'EnrolType',                   // renamed from 'Column 9'
+  COL_OPTIN_FEE: 'Optin Fee',                    // QUALIFYING (stored as TEXT)
+  COL_REPLACEMENTS: 'Replacements',
+  COL_BADGE_ID: 'UPASSID',
+  COL_ACTIVE: 'Active',                          // appended at cutover
+  COL_ACTIVATED_AT: 'ActivatedAt',               // appended at cutover
+
+  // --- Activation rule ----------------------------------------------------
+  // A badge is active if ANY qualifying fee is > 0 AND a badge is present AND
+  // the campus is in EXPORT_CAMPUSES. SLBUO is deliberately absent: it is the
+  // Orillia levy and never entitles a student to Thunder Bay Transit.
+  QUALIFYING_FEE_COLUMNS: ['SLBUS', 'Optin Fee'],
+  EXPORT_CAMPUSES: ['TBAY'],
+  KNOWN_CAMPUSES: ['TBAY', 'ORIL', 'BARR', 'KENO'],
+
+  // --- Export -------------------------------------------------------------
+  // Every badge is emitted once per facility code. This is intended and
+  // permanent: we cannot tell which physical batch a card belongs to, so the
+  // card is registered under both. Output is 2x the active-badge count.
+  FACILITY_CODES: ['2922', '1943'],
+  EXPORT_FILENAME: 'LakeheadTransitCards.txt',   // remote name is FIXED
+  BACKUP_FILE_PREFIX: 'LakeheadTransitCards',    // Drive backups are versioned
+  BACKUP_FOLDER_ID: '',
+  BACKUP_KEEP: 30,
+
+  // --- Guardrails ---------------------------------------------------------
+  CIRCUIT_BREAKER_DROP_PCT: 5,   // block the export if active count falls >5%
+  ORPHAN_ALERT_PCT: 10,          // a high orphan rate means an ID-format mismatch
+  MIN_BADGE_DIGITS: 4,
+  MAX_BADGE_DIGITS: 10,
+
+  // --- Cloud Run ----------------------------------------------------------
+  CLOUD_RUN_INGEST_URL: '',
+  CLOUD_RUN_PIM_URL: '',
+  SERVICE_ACCOUNT_KEY: '',       // JSON key, Script Property only
+
+  // --- Alerting -----------------------------------------------------------
+  // A distribution list, never a single rotating officer's mailbox.
+  ALERT_RECIPIENTS: [],
+  DRY_RUN: true
+};
+
+var CONFIG_CACHE_ = null;
+
+/** Memoised config: Script Properties layered over CONFIG_DEFAULTS_. */
+function CONFIG_() {
+  if (CONFIG_CACHE_) return CONFIG_CACHE_;
+  var props = PropertiesService.getScriptProperties().getProperties();
+  var cfg = {};
+  Object.keys(CONFIG_DEFAULTS_).forEach(function (key) {
+    var def = CONFIG_DEFAULTS_[key];
+    if (!(key in props) || props[key] === '') { cfg[key] = def; return; }
+    var raw = props[key];
+    if (Array.isArray(def)) {
+      cfg[key] = raw.trim().charAt(0) === '['
+        ? JSON.parse(raw)
+        : raw.split(',').map(function (s) { return s.trim(); }).filter(String);
+    } else if (typeof def === 'number') {
+      var n = Number(raw);
+      cfg[key] = isNaN(n) ? def : n;
+    } else if (typeof def === 'boolean') {
+      cfg[key] = String(raw).toLowerCase() === 'true';
+    } else {
+      cfg[key] = raw;
+    }
+  });
+  CONFIG_CACHE_ = cfg;
+  return cfg;
+}
+
+/** Clear the memoised config (after changing properties mid-session). */
+function resetConfigCache_() { CONFIG_CACHE_ = null; }
+
+/**
+ * Fail fast when required wiring is missing, rather than silently operating on
+ * the wrong spreadsheet or no spreadsheet at all.
+ */
+function requireConfig_(keys) {
+  var cfg = CONFIG_();
+  var missing = keys.filter(function (k) {
+    var v = cfg[k];
+    return v === '' || v == null || (Array.isArray(v) && v.length === 0);
+  });
+  if (missing.length) {
+    throw new Error(
+      'Missing required Script Propert' + (missing.length > 1 ? 'ies' : 'y') + ': ' +
+      missing.join(', ') + '. Set them in Project Settings -> Script Properties.'
+    );
+  }
+  return cfg;
+}

@@ -1,0 +1,178 @@
+/**
+ * Spreadsheet access layer.
+ *
+ * Two jobs:
+ *   1. Bind columns by HEADER NAME, never by index. The legacy export read
+ *      column 12 by a hardcoded literal with no verification; inserting one
+ *      column made it ship '2922Opt-in' for every student, return HTTP 200 and
+ *      email "success" while de-provisioning the student body.
+ *   2. Enforce the master-write interlock, so a bug in this system cannot take
+ *      a student off the bus before cutover.
+ */
+
+var SS_CACHE_ = {};
+
+/** Memoised spreadsheet handle. Standalone script: openById, never getActive(). */
+function getSpreadsheet_(id) {
+  var ssId = id || requireConfig_(['MASTER_SPREADSHEET_ID']).MASTER_SPREADSHEET_ID;
+  if (!SS_CACHE_[ssId]) SS_CACHE_[ssId] = SpreadsheetApp.openById(ssId);
+  return SS_CACHE_[ssId];
+}
+
+/** Fetch a sheet by name, or throw with the names that DO exist. */
+function getSheet_(name, ssId) {
+  var ss = getSpreadsheet_(ssId);
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    var have = ss.getSheets().map(function (s) { return s.getName(); }).join(' | ');
+    throw new Error('Sheet "' + name + '" not found in "' + ss.getName() + '". Tabs present: ' + have);
+  }
+  return sheet;
+}
+
+function getMasterSheet_() {
+  return getSheet_(CONFIG_().MASTER_SHEET_NAME);
+}
+
+/**
+ * THE SAFETY INTERLOCK.
+ *
+ * Every write path in this codebase calls this first. While MASTER_WRITE_ENABLED
+ * is false, writes to UPass_Master_list throw. Writes to our own tabs are always
+ * allowed — the frozen legacy script does not know those tabs exist, so they
+ * cannot affect what PIM receives.
+ */
+function assertWritable_(sheetName) {
+  if (MASTER_WRITE_ENABLED) return;
+  var master = CONFIG_().MASTER_SHEET_NAME;
+  if (normalize_(sheetName) === normalize_(master)) {
+    throw new Error(
+      'BLOCKED: refusing to write to "' + sheetName + '" before cutover. ' +
+      'The legacy script is still live and this sheet decides who can board a bus. ' +
+      'Set MASTER_WRITE_ENABLED = true in Config.gs only when Phase 5 is approved.'
+    );
+  }
+}
+
+/**
+ * Resolve header names to 1-based column indices at run time.
+ *
+ * Throws loudly and by name when a required header is missing, so a renamed or
+ * reordered column produces a readable error instead of a silently wrong export.
+ */
+function getColumnMap_(sheet, required) {
+  var lastCol = sheet.getLastColumn();
+  if (lastCol < 1) throw new Error('Sheet "' + sheet.getName() + '" appears to be empty.');
+  var header = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+
+  var map = {};
+  var dupes = [];
+  header.forEach(function (h, i) {
+    if (h === '' || h == null) return;
+    var key = normalize_(h);
+    if (key === '') return;
+    if (map[key]) dupes.push(String(h));
+    else map[key] = i + 1;
+  });
+
+  if (dupes.length) {
+    throw new Error('Sheet "' + sheet.getName() + '" has duplicate column header(s): ' +
+      dupes.join(', ') + '. Column binding would be ambiguous.');
+  }
+
+  var missing = (required || []).filter(function (h) { return !map[normalize_(h)]; });
+  if (missing.length) {
+    throw new Error(
+      'Sheet "' + sheet.getName() + '" is missing required column(s): ' + missing.join(', ') +
+      '. Found: ' + header.filter(String).join(' | ')
+    );
+  }
+  return map;
+}
+
+/** Look up one column index from a map built by getColumnMap_. */
+function col_(map, name) {
+  var idx = map[normalize_(name)];
+  if (!idx) throw new Error('Column "' + name + '" was not bound. Include it in the required list.');
+  return idx;
+}
+
+/**
+ * Read a sheet as row objects keyed by normalised header, each carrying its
+ * 1-based `_row` so callers can write back to the right place.
+ */
+function readObjects_(sheet, required) {
+  var map = getColumnMap_(sheet, required);
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow < 2) return { rows: [], map: map };
+
+  var values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+  var keys = Object.keys(map);
+  var rows = values.map(function (row, i) {
+    var obj = { _row: i + 2 };
+    keys.forEach(function (k) { obj[k] = row[map[k] - 1]; });
+    return obj;
+  });
+  return { rows: rows, map: map };
+}
+
+/** Field accessor by human-readable column name. */
+function field_(obj, name) {
+  return obj[normalize_(name)];
+}
+
+/**
+ * Create a tab with the given headers if absent; verify headers if present.
+ * Used for our own tabs only — never for the master.
+ */
+function ensureSheet_(name, headers, ssId) {
+  assertWritable_(name);
+  var ss = getSpreadsheet_(ssId);
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.setFrozenRows(1);
+    return sheet;
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+/** Append rows to one of our own tabs, binding values by header name. */
+function appendRows_(sheetName, headers, objects, ssId) {
+  if (!objects || !objects.length) return 0;
+  assertWritable_(sheetName);
+  var sheet = ensureSheet_(sheetName, headers, ssId);
+  var map = getColumnMap_(sheet, headers);
+  var width = sheet.getLastColumn();
+  var matrix = objects.map(function (o) {
+    var row = new Array(width).fill('');
+    headers.forEach(function (h) {
+      var v = o[h];
+      if (v !== undefined) row[col_(map, h) - 1] = v;
+    });
+    return row;
+  });
+  sheet.getRange(sheet.getLastRow() + 1, 1, matrix.length, width).setValues(matrix);
+  return matrix.length;
+}
+
+/**
+ * Run fn while holding the document lock.
+ *
+ * The legacy system had no locking at all: six scheduled exports a day raced
+ * against staff live-editing badge numbers at the counter, so an export could
+ * capture a half-written state.
+ */
+function withLock_(fn, timeoutMs) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(timeoutMs || 30000)) {
+    throw new Error('Could not acquire lock — another U-Pass job is still running.');
+  }
+  try { return fn(); } finally { lock.releaseLock(); }
+}

@@ -1,0 +1,22 @@
+# clasp credentials — NEVER commit
+.clasprc.json
+
+# Service-account keys and any other secret material
+*.key.json
+service-account*.json
+secrets/
+.env
+.env.*
+
+# Node
+node_modules/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+
+# OS / editor
+.DS_Store
+*.swp
