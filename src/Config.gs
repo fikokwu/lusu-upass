@@ -61,9 +61,15 @@ var CONFIG_DEFAULTS_ = {
   COL_ACTIVATED_AT: 'ActivatedAt',               // appended at cutover
 
   // --- Activation rule ----------------------------------------------------
-  // A badge is active if ANY qualifying fee is > 0 AND a badge is present AND
-  // the campus is in EXPORT_CAMPUSES. SLBUO is deliberately absent: it is the
-  // Orillia levy and never entitles a student to Thunder Bay Transit.
+  // A badge is active if ANY qualifying fee is NON-ZERO, a badge is present,
+  // and the campus is in EXPORT_CAMPUSES.
+  //
+  // The fee test is "not zero", never a specific amount: rates change yearly
+  // ($282 in 2025-26, $316 full-year / $210 partial in 2026-27) and any rule
+  // keyed to a magnitude breaks silently when they are updated.
+  //
+  // SLBUO is deliberately absent: it is the Orillia levy and never entitles a
+  // student to Thunder Bay Transit.
   QUALIFYING_FEE_COLUMNS: ['SLBUS', 'Optin Fee'],
   EXPORT_CAMPUSES: ['TBAY'],
   KNOWN_CAMPUSES: ['TBAY', 'ORIL', 'BARR', 'KENO'],

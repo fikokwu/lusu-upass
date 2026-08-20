@@ -50,14 +50,42 @@ report success while activating nobody.
 ## Activation rule
 
 ```
-active = (SLBUS > 0 || Optin Fee > 0) && badge present && Campus === 'TBAY'
+active = (SLBUS != 0 || Optin Fee != 0) && badge present && Campus === 'TBAY'
 ```
+
+The fee test is **not zero** — never "greater than" a threshold and never equal
+to a specific amount. Rates change every year ($282 in 2025-26; $316 full-year
+and $210 partial in 2026-27), so any rule keyed to a magnitude stops working
+silently the moment fees are updated. Non-zero means a levy or payment was
+applied, whatever it was worth.
+
+Two consequences worth knowing:
+
+- Junk and blanks parse to `0` and are therefore **inactive**. That is the safe
+  default — a cell nobody can interpret must never put someone on a bus.
+- A **negative** fee also counts as applied. Refunds are real here (`EnrolType`
+  contains `'Opt-Out Fee Refunded'`), so the data-quality scan raises
+  `NEGATIVE_FEE` for a human rather than letting a refunded student quietly stay
+  active.
 
 `SLBUS` is the **Thunder Bay** bus levy and qualifies. `SLBUO` is the
 **Orillia** levy and never does — confirmed in the data: every non-zero `SLBUO`
 row is `Campus = ORIL`, at $160 versus Thunder Bay's $282. The campus filter and
 the fee rule are deliberately redundant; each independently stops an Orillia
 student reaching Thunder Bay Transit.
+
+## Nothing is silently excluded
+
+The export filters on `Campus === 'TBAY'`, and in the staging copy **Campus is
+blank on 173 of 371 rows**. Applied naively that filter would drop every one of
+them: a student who paid and holds a card would simply never reach Transit, with
+nothing anywhere saying why.
+
+So `runDataQualityScan()` reports anything ambiguous to the `DataQuality` tab
+instead — blank or unknown campus, shifted rows (a campus token in `Status`), a
+badge number in `EnrolType`, duplicate badges, zero-padding duplicates, and
+`PAID_NO_BADGE`: students who have paid but have no card. **33 students are in
+that last state today.** Closing that gap is the point of this project.
 
 ## Facility codes
 

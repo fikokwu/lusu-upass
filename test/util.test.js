@@ -67,6 +67,35 @@ test('parseMoney_ > 0 is TRUE for a padded opt-in fee (the revocation bug)', () 
   assert.strictEqual(U.parseMoney_(raw) > 0, true, 'parsed comparison must be truthy');
 });
 
+test('isNonZeroFee_ is amount-independent, so rate changes cannot break it', () => {
+  // Any non-zero fee means a levy or payment was applied, whatever the rate.
+  for (const paid of [
+    'CA$282.00',      // 2025-26 full year
+    ' CA$ 282.00 ',   // opt-in, stored as padded text
+    'CA$316.00',      // 2026-27 full year
+    'CA$210.00',      // 2026-27 partial year
+    'CA$160.00',      // Orillia levy amount
+    '282', 282, 0.01, 'CA$1,316.00'
+  ]) {
+    assert.strictEqual(U.isNonZeroFee_(paid), true, `${JSON.stringify(paid)} should count as a fee`);
+  }
+});
+
+test('isNonZeroFee_ treats zero, blank and junk as unpaid', () => {
+  // Junk parsing to 0 is the safe default: an uninterpretable cell must never
+  // put someone on a bus.
+  for (const unpaid of ['CA$0.00', '0', 0, '', '   ', null, undefined, 'Opt-in', 'TBAY', 'CA$']) {
+    assert.strictEqual(U.isNonZeroFee_(unpaid), false, `${JSON.stringify(unpaid)} should not count as a fee`);
+  }
+});
+
+test('isNonZeroFee_ counts a negative fee as applied (refunds are flagged, not hidden)', () => {
+  // Documented consequence of the "not zero" rule: a refund still reads as a
+  // fee, so DataQuality raises NEGATIVE_FEE for a human to resolve.
+  assert.strictEqual(U.isNonZeroFee_('-CA$282.00'), true);
+  assert.strictEqual(U.parseMoney_('-CA$282.00') < 0, true, 'and it is detectably negative');
+});
+
 test('normalizeStudentId_ collapses Colleague zero-padding', () => {
   // '0002348' (Colleague export) and '2348' (master sheet) are the same student.
   assert.strictEqual(U.normalizeStudentId_('0002348'), '2348');

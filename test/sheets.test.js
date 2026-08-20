@@ -11,71 +11,33 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
-const path = require('node:path');
+const harness = require('./_harness');
 
-/** Load several .gs files into one shared scope, in the current realm. */
-function loadScope(files, stubs) {
-  const src = files
-    .map((f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8'))
-    .join('\n;\n');
-  const tail = `
-    ;return {
-      normalize_, parseMoney_, normalizeStudentId_,
-      CONFIG_, resetConfigCache_, requireConfig_,
-      assertWritable_, getColumnMap_, col_, readObjects_, field_,
-      setMasterWrite: function (v) { MASTER_WRITE_ENABLED = v; },
-      getMasterWrite: function () { return MASTER_WRITE_ENABLED; }
-    };`;
-  const names = Object.keys(stubs);
-  const fn = new Function(...names, 'module', 'exports', 'console', src + tail);
-  return fn(...names.map((n) => stubs[n]), { exports: {} }, {}, console);
-}
+const { fakeSheet, MASTER_HEADERS, SRC_FILES: FILES } = harness;
 
-/** Minimal fake Sheet supporting the calls getColumnMap_/readObjects_ make. */
-function fakeSheet(name, rows) {
-  const width = Math.max(...rows.map((r) => r.length));
-  return {
-    getName: () => name,
-    getLastColumn: () => width,
-    getLastRow: () => rows.length,
-    getRange: (row, colStart, numRows, numCols) => ({
-      getValues: () =>
-        rows.slice(row - 1, row - 1 + numRows).map((r) => {
-          const padded = r.concat(new Array(width).fill('')).slice(0, width);
-          return padded.slice(colStart - 1, colStart - 1 + numCols);
-        })
-    })
-  };
-}
-
-const stubs = {
-  PropertiesService: { getScriptProperties: () => ({ getProperties: () => ({}) }) },
-  SpreadsheetApp: { openById: () => { throw new Error('not used in these tests'); } },
-  LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) }
-};
-
-const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs'];
-
-// The real production header row, verified against the live spreadsheet.
-const MASTER_HEADERS = [
-  'Student ID', 'First Name', 'Last Name', 'SLBUS', 'SLBUO', 'Status',
-  'Campus', 'Level', 'EnrolType', 'Optin Fee', 'Replacements', 'UPASSID'
+const EXPOSE = [
+  'normalize_', 'parseMoney_', 'isNonZeroFee_', 'normalizeStudentId_',
+  'CONFIG_', 'resetConfigCache_', 'requireConfig_',
+  'assertWritable_', 'getColumnMap_', 'col_', 'readObjects_', 'field_',
+  'setMasterWrite: function (v) { MASTER_WRITE_ENABLED = v; }',
+  'getMasterWrite: function () { return MASTER_WRITE_ENABLED; }'
 ];
 
+const loadScope = (files) => harness.loadScope(files, EXPOSE);
+
 test('MASTER_WRITE_ENABLED ships as false', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   assert.strictEqual(S.getMasterWrite(), false,
     'the interlock must be off in committed source; flipping it is a reviewed code change');
 });
 
 test('assertWritable_ blocks writes to the master before cutover', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   assert.throws(() => S.assertWritable_('UPass_Master_list'), /BLOCKED/);
 });
 
 test('assertWritable_ blocks the master under any header spelling', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   // Normalised comparison — a rename or casing change must not defeat the guard.
   for (const name of ['UPass_Master_list', 'upass master list', 'UPASS_MASTER_LIST', 'UPassMasterList']) {
     assert.throws(() => S.assertWritable_(name), /BLOCKED/, `${name} should be blocked`);
@@ -83,20 +45,20 @@ test('assertWritable_ blocks the master under any header spelling', () => {
 });
 
 test('assertWritable_ allows our own tabs', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   for (const name of ['Badges', 'ActivationLog', 'ExportHistory', 'InboxFiles', 'DataQuality', 'AuditLog']) {
     assert.doesNotThrow(() => S.assertWritable_(name), `${name} should be writable`);
   }
 });
 
 test('assertWritable_ permits the master once the interlock is flipped', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   S.setMasterWrite(true);
   assert.doesNotThrow(() => S.assertWritable_('UPass_Master_list'));
 });
 
 test('getColumnMap_ binds the real production headers', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   const sheet = fakeSheet('UPass_Master_list', [MASTER_HEADERS]);
   const map = S.getColumnMap_(sheet, ['Student ID', 'SLBUS', 'Optin Fee', 'UPASSID']);
   assert.strictEqual(S.col_(map, 'Student ID'), 1);
@@ -108,7 +70,7 @@ test('getColumnMap_ binds the real production headers', () => {
 });
 
 test('getColumnMap_ survives an inserted column — the legacy killer bug', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   // Someone adds a column for the new year, shifting UPASSID from 12 to 13.
   const shifted = MASTER_HEADERS.slice(0, 8).concat(['Lift Pass'], MASTER_HEADERS.slice(8));
   const sheet = fakeSheet('UPass_Master_list', [shifted]);
@@ -118,7 +80,7 @@ test('getColumnMap_ survives an inserted column — the legacy killer bug', () =
 });
 
 test('getColumnMap_ throws by name when a required header is missing', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   const renamed = MASTER_HEADERS.map((h) => (h === 'UPASSID' ? 'Badge Number' : h));
   const sheet = fakeSheet('UPass_Master_list', [renamed]);
   assert.throws(
@@ -129,13 +91,13 @@ test('getColumnMap_ throws by name when a required header is missing', () => {
 });
 
 test('getColumnMap_ rejects duplicate headers as ambiguous', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   const sheet = fakeSheet('X', [['Student ID', 'SLBUS', 'Student ID']]);
   assert.throws(() => S.getColumnMap_(sheet, []), /duplicate column/i);
 });
 
 test('getColumnMap_ tolerates header spelling drift', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   // The live sheet says 'Student ID'; the legacy config says 'StudentID'.
   const sheet = fakeSheet('X', [['StudentID', 'Opt-in  Fee']]);
   const map = S.getColumnMap_(sheet, ['Student ID', 'Optin Fee']);
@@ -144,7 +106,7 @@ test('getColumnMap_ tolerates header spelling drift', () => {
 });
 
 test('readObjects_ returns rows addressable by header with their sheet row', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   const sheet = fakeSheet('UPass_Master_list', [
     MASTER_HEADERS,
     ['9613', 'Jane', 'Doe', 'CA$0.00', 'CA$0.00', 'P', 'TBAY', 'UG', 'Opt-in', ' CA$ 282.00 ', '', '39070'],
@@ -159,7 +121,7 @@ test('readObjects_ returns rows addressable by header with their sheet row', () 
 });
 
 test('the activation rule ignores SLBUO end-to-end', () => {
-  const S = loadScope(FILES, stubs);
+  const S = loadScope(FILES);
   const sheet = fakeSheet('UPass_Master_list', [
     MASTER_HEADERS,
     // Orillia student: SLBUO paid, SLBUS zero, has a badge. Must NOT qualify.
@@ -171,10 +133,37 @@ test('the activation rule ignores SLBUO end-to-end', () => {
   const cfg = S.CONFIG_();
 
   const qualifies = (r) =>
-    cfg.QUALIFYING_FEE_COLUMNS.some((c) => S.parseMoney_(S.field_(r, c)) > 0) &&
+    cfg.QUALIFYING_FEE_COLUMNS.some((c) => S.isNonZeroFee_(S.field_(r, c))) &&
     String(S.field_(r, 'UPASSID')).trim() !== '' &&
     cfg.EXPORT_CAMPUSES.indexOf(String(S.field_(r, 'Campus')).trim()) !== -1;
 
   assert.strictEqual(qualifies(rows[0]), false, 'SLBUO must never qualify a student');
   assert.strictEqual(qualifies(rows[1]), true, 'padded text opt-in fee must qualify');
+});
+
+test('activation survives a fee rate change without a code edit', () => {
+  const S = loadScope(FILES);
+  const cfg = S.CONFIG_();
+  const qualifies = (r) =>
+    cfg.QUALIFYING_FEE_COLUMNS.some((c) => S.isNonZeroFee_(S.field_(r, c))) &&
+    String(S.field_(r, 'UPASSID')).trim() !== '' &&
+    cfg.EXPORT_CAMPUSES.indexOf(String(S.field_(r, 'Campus')).trim()) !== -1;
+
+  // Same student billed at each historical/future rate. All must qualify,
+  // because the rule tests non-zero rather than a specific amount.
+  for (const rate of ['CA$282.00', 'CA$316.00', 'CA$210.00', 'CA$999.99', '1']) {
+    const sheet = fakeSheet('UPass_Master_list', [
+      MASTER_HEADERS,
+      ['9613', 'Jane', 'Doe', rate, 'CA$0.00', 'F', 'TBAY', 'UG', 'Auto Enrol', '', '', '39070']
+    ]);
+    const { rows } = S.readObjects_(sheet, ['Student ID']);
+    assert.strictEqual(qualifies(rows[0]), true, `rate ${rate} should qualify`);
+  }
+
+  // And zero still does not.
+  const zero = fakeSheet('UPass_Master_list', [
+    MASTER_HEADERS,
+    ['9613', 'Jane', 'Doe', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '39070']
+  ]);
+  assert.strictEqual(qualifies(S.readObjects_(zero, ['Student ID']).rows[0]), false);
 });

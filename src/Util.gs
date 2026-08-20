@@ -42,6 +42,27 @@ function parseMoney_(v) {
 }
 
 /**
+ * Has a fee been applied at all?
+ *
+ * The test is "not zero", deliberately NOT "greater than some amount" and not
+ * "equals the current rate". Fees change every year -- 2025-26 was $282, and
+ * 2026-27 is $316 full-year / $210 partial -- so any rule keyed to a magnitude
+ * silently stops working the moment rates are updated. Non-zero means a levy or
+ * payment was applied, whatever it was worth.
+ *
+ * Note this also treats a NEGATIVE amount as "applied". Refunds do occur here
+ * (the EnrolType column contains 'Opt-Out Fee Refunded'), so DataQuality flags
+ * negative fees as NEGATIVE_FEE for a human to look at rather than letting a
+ * refunded student quietly remain active.
+ *
+ * Junk and blanks parse to 0 and are therefore inactive, which is the safe
+ * default: a cell nobody can interpret never puts someone on a bus.
+ */
+function isNonZeroFee_(v) {
+  return parseMoney_(v) !== 0;
+}
+
+/**
  * Canonical student ID for comparison across systems.
  *
  * Ellucian Colleague zero-pads student IDs; the master sheet does not. The
@@ -92,6 +113,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     normalize_: normalize_,
     parseMoney_: parseMoney_,
+    isNonZeroFee_: isNonZeroFee_,
     normalizeStudentId_: normalizeStudentId_,
     isPlausibleBadgeId_: isPlausibleBadgeId_,
     pimToken_: pimToken_,
