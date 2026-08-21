@@ -1,0 +1,228 @@
+/**
+ * Registrar ingest — weekly Colleague tabs into the master list.
+ *
+ * Ported from the legacy WeeklyIngest_Tbay.js with its real defects fixed:
+ *
+ *   Self-ingest. The legacy self-exclusion guard was gated on
+ *   `!CONFIG.SOURCE_SPREADSHEET_ID`, which is truthy, so it never fired; and
+ *   EXCLUDE_TABS matching used plain .toLowerCase(), which never matched
+ *   'UPass_Master_list' against its 'Master_list' entry. The master was fed to
+ *   itself on every run, failing safe only because header validation threw.
+ *
+ *   Add-only dedupe. The legacy idSet counted a returning student as a
+ *   duplicate, so a changed campus, status or level was never reflected. The
+ *   master only ever grew, and withdrawals never registered. This upserts.
+ *
+ *   Raw ID comparison. Colleague zero-pads; the master does not. '0002348' and
+ *   '2348' are one student, and the legacy comparison would create both.
+ *
+ * Before cutover this module can only PLAN. computeIngestPlan_() is pure and
+ * writes nothing; applyIngestPlan_() is blocked by assertWritable_ until
+ * MASTER_WRITE_ENABLED. The legacy script keeps doing the real ingest
+ * meanwhile, so the two never fight over the same rows.
+ */
+
+var INGEST_PREVIEW_HEADERS = ['Timestamp', 'Tab', 'Action', 'StudentID', 'Detail'];
+
+/**
+ * Should this tab be read as a registrar source?
+ * Pure, so the exclusion rules are directly testable.
+ */
+function isIngestableTab_(sheetName, sheetId, cfg) {
+  var excluded = (cfg.EXCLUDE_TABS || []).some(function (n) {
+    return normalize_(n) === normalize_(sheetName);
+  });
+  if (excluded) return false;
+  if ((cfg.EXCLUDE_SHEET_IDS || []).map(String).indexOf(String(sheetId)) !== -1) return false;
+  // Belt and braces: never ingest the master, whatever it has been renamed to.
+  if (normalize_(sheetName) === normalize_(cfg.MASTER_SHEET_NAME)) return false;
+  return true;
+}
+
+/**
+ * Does this look like CSV stuffed into a single column?
+ *
+ * Tightened from the legacy heuristic, which fired whenever ANY of the first
+ * ten rows contained a comma -- so a legitimate single-column sheet holding
+ * "Doe, John" got shredded into a bogus grid. Require the HEADER row itself to
+ * look like a delimited record.
+ */
+function looksLikeCsvColumn_(matrix) {
+  if (!matrix.length || matrix[0].length !== 1) return false;
+  var first = String(matrix[0][0] == null ? '' : matrix[0][0]);
+  return (first.match(/,/g) || []).length >= 2;
+}
+
+/**
+ * Compute what an ingest WOULD do. Pure: no reads, no writes, no side effects.
+ *
+ * @param sourceRows rows from the registrar tab, keyed by normalised header
+ * @param masterRows rows from the master, keyed by normalised header
+ * @returns {{toAdd, toUpdate, blank, unchanged, errors}}
+ */
+function computeIngestPlan_(sourceRows, masterRows, cfg) {
+  var pairs = cfg.SOURCE_COLUMN_MAP;
+  var plan = { toAdd: [], toUpdate: [], blank: 0, unchanged: 0, errors: [] };
+
+  // Index the master by canonical student ID.
+  var byId = {};
+  masterRows.forEach(function (m) {
+    var id = normalizeStudentId_(field_(m, cfg.COL_STUDENT_ID));
+    if (id) byId[id] = m;
+  });
+
+  sourceRows.forEach(function (s) {
+    var idPair = pairs.filter(function (p) { return p.master === cfg.COL_STUDENT_ID; })[0];
+    var id = normalizeStudentId_(field_(s, idPair.source));
+    if (!id) { plan.blank++; return; }
+
+    // Build the master-shaped record from the source row.
+    var record = { _studentId: id };
+    pairs.forEach(function (p) {
+      var v = field_(s, p.source);
+      record[p.master] = v == null ? '' : String(v).trim();
+    });
+
+    var existing = byId[id];
+    if (!existing) { plan.toAdd.push(record); return; }
+
+    // Upsert: report only the fields that actually differ, so a review of the
+    // plan shows real churn rather than a wall of no-ops.
+    var changes = [];
+    pairs.forEach(function (p) {
+      var next = record[p.master];
+      var prev = field_(existing, p.master);
+      prev = prev == null ? '' : String(prev).trim();
+
+      var same;
+      if (p.master === cfg.COL_STUDENT_ID) {
+        // Never rewrite the join key. Colleague sends '0002348' where the master
+        // holds '2348'; they are the same student, and overwriting the master's
+        // format would churn every row and break any existing VLOOKUP against
+        // the current formatting.
+        same = true;
+      } else if (p.master === cfg.COL_SLBUS || p.master === cfg.COL_SLBUO) {
+        // Compare money by value so 'CA$282.00' and '282' are not a false diff.
+        same = parseMoney_(prev) === parseMoney_(next);
+      } else {
+        same = prev === next;
+      }
+      if (!same) changes.push({ column: p.master, from: prev, to: next });
+    });
+
+    if (changes.length) {
+      plan.toUpdate.push({ _studentId: id, _row: existing._row, changes: changes, record: record });
+    } else {
+      plan.unchanged++;
+    }
+  });
+
+  return plan;
+}
+
+/** Human-readable one-line summary of a plan. */
+function describeIngestPlan_(plan) {
+  return 'add ' + plan.toAdd.length +
+    ', update ' + plan.toUpdate.length +
+    ', unchanged ' + plan.unchanged +
+    ', blank IDs ' + plan.blank +
+    (plan.errors.length ? ', errors ' + plan.errors.length : '');
+}
+
+/** List registrar tabs from the source workbook. */
+function listSourceTabs_() {
+  var cfg = requireConfig_(['SOURCE_SPREADSHEET_ID']);
+  var ss = getSpreadsheet_(cfg.SOURCE_SPREADSHEET_ID);
+  return ss.getSheets().filter(function (sh) {
+    return isIngestableTab_(sh.getName(), sh.getSheetId(), cfg);
+  });
+}
+
+/** Read a source tab into row objects, unwrapping CSV-in-a-column if needed. */
+function readSourceTab_(sheet, cfg) {
+  var matrix = sheet.getDataRange().getValues();
+  if (looksLikeCsvColumn_(matrix)) {
+    var csv = matrix.map(function (r) { return String(r[0] == null ? '' : r[0]); }).join('\n');
+    matrix = Utilities.parseCsv(csv);
+  }
+  if (matrix.length < 2) return [];
+
+  var header = matrix[0].map(function (h) { return normalize_(h); });
+  var required = cfg.SOURCE_COLUMN_MAP.map(function (p) { return p.source; });
+  var missing = required.filter(function (h) { return header.indexOf(normalize_(h)) === -1; });
+  if (missing.length) {
+    throw new Error('Tab "' + sheet.getName() + '" is missing required column(s): ' +
+      missing.join(', ') + '. Found: ' + matrix[0].filter(String).join(' | '));
+  }
+
+  return matrix.slice(1).map(function (row, i) {
+    var obj = { _row: i + 2 };
+    header.forEach(function (h, c) { if (h) obj[h] = row[c]; });
+    return obj;
+  });
+}
+
+/**
+ * Dry-run the ingest and write the plan to a preview tab.
+ * Reads the master; never writes to it.
+ */
+function runIngestPreview() {
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID', 'SOURCE_SPREADSHEET_ID']);
+  return withLock_(function () {
+    var master = getMasterSheet_();
+    var masterRows = readObjects_(master, [cfg.COL_STUDENT_ID]).rows;
+
+    var now = new Date();
+    var records = [];
+    var totals = { add: 0, update: 0, unchanged: 0, blank: 0, errors: 0 };
+
+    listSourceTabs_().forEach(function (sheet) {
+      var tab = sheet.getName();
+      try {
+        var sourceRows = readSourceTab_(sheet, cfg);
+        var plan = computeIngestPlan_(sourceRows, masterRows, cfg);
+
+        totals.add += plan.toAdd.length;
+        totals.update += plan.toUpdate.length;
+        totals.unchanged += plan.unchanged;
+        totals.blank += plan.blank;
+
+        plan.toAdd.forEach(function (r) {
+          records.push({
+            Timestamp: now, Tab: tab, Action: 'ADD', StudentID: r._studentId,
+            Detail: cfg.SOURCE_COLUMN_MAP.map(function (p) {
+              return p.master + '=' + r[p.master];
+            }).join('; ')
+          });
+        });
+        plan.toUpdate.forEach(function (u) {
+          records.push({
+            Timestamp: now, Tab: tab, Action: 'UPDATE', StudentID: u._studentId,
+            Detail: 'row ' + u._row + ': ' + u.changes.map(function (c) {
+              return c.column + ' "' + c.from + '" -> "' + c.to + '"';
+            }).join('; ')
+          });
+        });
+      } catch (e) {
+        totals.errors++;
+        records.push({
+          Timestamp: now, Tab: tab, Action: 'ERROR', StudentID: '', Detail: e.message
+        });
+      }
+    });
+
+    assertWritable_('IngestPreview');
+    var sheet = ensureSheet_('IngestPreview', INGEST_PREVIEW_HEADERS);
+    if (sheet.getLastRow() > 1) {
+      sheet.getRange(2, 1, sheet.getLastRow() - 1, sheet.getLastColumn()).clearContent();
+    }
+    appendRows_('IngestPreview', INGEST_PREVIEW_HEADERS, records);
+
+    var summary = 'Ingest preview (DRY RUN — master untouched): ' +
+      'add ' + totals.add + ', update ' + totals.update +
+      ', unchanged ' + totals.unchanged + ', blank IDs ' + totals.blank +
+      ', errors ' + totals.errors;
+    console.log(summary);
+    return { totals: totals, summary: summary };
+  });
+}

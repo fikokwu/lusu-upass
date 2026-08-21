@@ -44,6 +44,25 @@ var CONFIG_DEFAULTS_ = {
   // ID because names get renamed and the tab holds several conflicting schemas.
   EXCLUDE_SHEET_IDS: [],
 
+  // --- Registrar (Colleague) source -> master mapping ---------------------
+  // Explicit pairs, deliberately. The legacy config expressed this as two
+  // parallel arrays (COLUMNS_TO_COPY and MASTER_HEADERS) aligned only by
+  // position, with no assertion they were even the same length -- so a change
+  // to the Colleague report would have shifted every column silently.
+  //
+  // Source names are Ellucian Colleague field labels. Confirm them with TSC
+  // before trusting them; they are inherited, not documented.
+  SOURCE_COLUMN_MAP: [
+    { source: 'StudentID',               master: 'Student ID' },
+    { source: 'First Name',              master: 'First Name' },
+    { source: 'Last Name',               master: 'Last Name'  },
+    { source: 'SLBUS',                   master: 'SLBUS'      },
+    { source: 'SLBUO',                   master: 'SLBUO'      },
+    { source: 'Student Load',            master: 'Status'     },  // F / P
+    { source: 'Active Home Loc',         master: 'Campus'     },  // TBAY / ORIL / KENO
+    { source: 'Stu Current Acad Levels', master: 'Level'      }   // UG / GR
+  ],
+
   // --- Master list columns (bound by NAME, never by index) ----------------
   COL_STUDENT_ID: 'Student ID',
   COL_FIRST_NAME: 'First Name',
