@@ -104,6 +104,19 @@ var CONFIG_DEFAULTS_ = {
   BACKUP_KEEP: 30,
 
   // --- Guardrails ---------------------------------------------------------
+  //
+  // The breaker triggers only on a DROP, never on growth. That matters here:
+  // the roster reaches ~10,000 but fills in gradually through September as
+  // students enrol, so the active count climbs steadily for weeks. Growth of
+  // any size is always allowed to send.
+  //
+  // At the annual rollover the count collapses and the breaker will block. That
+  // is correct and deliberate -- do NOT "fix" it by widening the threshold or
+  // adding a seasonal bypass. A near-total drop is indistinguishable, from the
+  // data alone, between "new academic year" and "the ingest just wiped the
+  // sheet", and the second one de-provisions every student within about three
+  // hours. Requiring one human approveBlockedExport() per year is the whole
+  // point: it puts a person in the loop at the single moment the stakes peak.
   CIRCUIT_BREAKER_DROP_PCT: 5,   // block the export if active count falls >5%
   ORPHAN_ALERT_PCT: 10,          // a high orphan rate means an ID-format mismatch
   MIN_BADGE_DIGITS: 4,

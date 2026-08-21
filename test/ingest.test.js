@@ -15,6 +15,7 @@ const { loadScope, fakeSheet, MASTER_HEADERS } = require('./_harness');
 const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Ingest.gs'];
 const EXPOSE = [
   'isIngestableTab_', 'looksLikeCsvColumn_', 'computeIngestPlan_', 'describeIngestPlan_',
+  'assertSourceIsNotMaster_',
   'readObjects_', 'CONFIG_', 'field_', 'normalize_', 'normalizeStudentId_'
 ];
 const load = () => loadScope(FILES, EXPOSE);
@@ -59,6 +60,25 @@ test('a tab can be excluded by sheet ID even after being renamed', () => {
 test('a normal weekly tab is ingestable', () => {
   const S = load();
   assert.strictEqual(S.isIngestableTab_('Week of Sept 8', 42, S.CONFIG_()), true);
+});
+
+test('the registrar source may not be the master workbook', () => {
+  const S = load();
+  // The master workbook holds the master plus four scratch tabs carrying
+  // conflicting schemas, zero-padded IDs and test students. Guarding at the
+  // workbook level means there is no tab name to mis-spell and no newly added
+  // tab to forget -- the failure mode the legacy script had.
+  assert.throws(
+    () => S.assertSourceIsNotMaster_({ MASTER_SPREADSHEET_ID: 'abc', SOURCE_SPREADSHEET_ID: 'abc' }),
+    /same workbook/i
+  );
+});
+
+test('distinct source and master workbooks are accepted', () => {
+  const S = load();
+  assert.doesNotThrow(
+    () => S.assertSourceIsNotMaster_({ MASTER_SPREADSHEET_ID: 'abc', SOURCE_SPREADSHEET_ID: 'xyz' })
+  );
 });
 
 test('looksLikeCsvColumn_ detects a real CSV-in-one-column tab', () => {

@@ -129,9 +129,31 @@ function describeIngestPlan_(plan) {
     (plan.errors.length ? ', errors ' + plan.errors.length : '');
 }
 
+/**
+ * The registrar workbook must not be the master workbook.
+ *
+ * The master workbook holds the master plus four scratch/paste tabs that carry
+ * conflicting schemas, zero-padded IDs and test students. If the source is ever
+ * pointed at it, those tabs become ingest candidates. Guarding at the WORKBOOK
+ * level rather than by tab name kills the entire class of bug the legacy script
+ * suffered from -- there is no name to mis-spell and no new tab to forget.
+ */
+function assertSourceIsNotMaster_(cfg) {
+  if (!cfg.MASTER_SPREADSHEET_ID || !cfg.SOURCE_SPREADSHEET_ID) return;
+  if (cfg.SOURCE_SPREADSHEET_ID === cfg.MASTER_SPREADSHEET_ID) {
+    throw new Error(
+      'SOURCE_SPREADSHEET_ID is the same workbook as MASTER_SPREADSHEET_ID. ' +
+      'The master workbook contains scratch tabs with conflicting schemas and ' +
+      'must never be used as a registrar source. Point SOURCE_SPREADSHEET_ID at ' +
+      'the registrar workbook.'
+    );
+  }
+}
+
 /** List registrar tabs from the source workbook. */
 function listSourceTabs_() {
   var cfg = requireConfig_(['SOURCE_SPREADSHEET_ID']);
+  assertSourceIsNotMaster_(cfg);
   var ss = getSpreadsheet_(cfg.SOURCE_SPREADSHEET_ID);
   return ss.getSheets().filter(function (sh) {
     return isIngestableTab_(sh.getName(), sh.getSheetId(), cfg);
