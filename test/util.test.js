@@ -131,6 +131,19 @@ test('isPlausibleBadgeId_ accepts real badges and rejects mis-keyed cells', () =
   }
 });
 
+test('isPlausibleBadgeId_ honours the configured digit bounds', () => {
+  // MIN_BADGE_DIGITS/MAX_BADGE_DIGITS exist so a new card batch can be admitted
+  // without a code change. A knob that silently governs nothing is worse than
+  // no knob: it would be accepted, appear to work, and the batch would still be
+  // rejected at the farebox.
+  assert.strictEqual(U.isPlausibleBadgeId_('123', 3, 10), true);
+  assert.strictEqual(U.isPlausibleBadgeId_('123'), false, 'default minimum is still 4');
+  assert.strictEqual(U.isPlausibleBadgeId_('123456789012', 4, 12), true);
+  assert.strictEqual(U.isPlausibleBadgeId_('123456789012'), false, 'default maximum is still 10');
+  // Bounds must not weaken the shape check.
+  assert.strictEqual(U.isPlausibleBadgeId_('Opt-in', 1, 20), false);
+});
+
 test('pimToken_ reproduces the observed pimid format', () => {
   // Verified against real pimid values in the spreadsheet.
   assert.strictEqual(U.pimToken_('2922', '35519'), '292235519');

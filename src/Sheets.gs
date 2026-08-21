@@ -163,6 +163,28 @@ function appendRows_(sheetName, headers, objects, ssId) {
 }
 
 /**
+ * Replace a tab's data rows wholesale: clear everything below the header, then
+ * write. For tabs that report CURRENT state (Badges, DataQuality, IngestPreview)
+ * rather than history, so a finding that has been fixed disappears instead of
+ * accumulating alongside its own correction.
+ *
+ * The flush matters. Apps Script batches pending writes, and appendRows_ picks
+ * its start row from getLastRow(); without forcing the clear to land first, the
+ * new rows can be written below the range just emptied, leaving a block of
+ * blank rows above them and a stale row count.
+ */
+function replaceRows_(sheetName, headers, objects, ssId) {
+  assertWritable_(sheetName);
+  var sheet = ensureSheet_(sheetName, headers, ssId);
+  var last = sheet.getLastRow();
+  if (last > 1) {
+    sheet.getRange(2, 1, last - 1, sheet.getLastColumn()).clearContent();
+    SpreadsheetApp.flush();
+  }
+  return appendRows_(sheetName, headers, objects, ssId);
+}
+
+/**
  * Run fn while holding the document lock.
  *
  * The legacy system had no locking at all: six scheduled exports a day raced

@@ -84,12 +84,19 @@ function normalizeStudentId_(v) {
  *
  * The legacy export accepted anything truthy in column L, so a mis-keyed
  * 'Opt-in' or 'CA$282.00' would ship to Transit as a credential. Observed
- * live badges are 5 digits; allow 4-10 to leave headroom for new card
+ * live badges are 5 digits; the default 4-10 leaves headroom for new card
  * batches without accepting free text.
+ *
+ * Bounds are parameters so callers can pass MIN_BADGE_DIGITS/MAX_BADGE_DIGITS.
+ * A config knob that silently governs nothing is worse than no knob: someone
+ * widens the range for a new card batch, sees the setting accepted, and only
+ * finds out it did nothing when the batch is rejected at the farebox.
  */
-function isPlausibleBadgeId_(v) {
+function isPlausibleBadgeId_(v, minDigits, maxDigits) {
+  var min = minDigits || 4;
+  var max = maxDigits || 10;
   var s = String(v == null ? '' : v).trim();
-  return /^\d{4,10}$/.test(s);
+  return new RegExp('^\\d{' + min + ',' + max + '}$').test(s);
 }
 
 /**

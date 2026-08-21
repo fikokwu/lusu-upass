@@ -38,7 +38,8 @@ var CONFIG_DEFAULTS_ = {
   EXCLUDE_TABS: [
     'UPass_Master_list', 'Run Log', 'Processed Tabs', 'Template',
     'MASTER', 'Master', 'Master_list', 'Badges', 'ActivationLog',
-    'ExportHistory', 'InboxFiles', 'DataQuality', 'AuditLog'
+    'ExportHistory', 'InboxFiles', 'DataQuality', 'AuditLog',
+    'IngestPreview', 'BadgeFeed'
   ],
   // Sheet IDs (gid) never ingested — the scratch/pimid paste tab. Excluded by
   // ID because names get renamed and the tab holds several conflicting schemas.
@@ -62,6 +63,15 @@ var CONFIG_DEFAULTS_ = {
     { source: 'Active Home Loc',         master: 'Campus'     },  // TBAY / ORIL / KENO
     { source: 'Stu Current Acad Levels', master: 'Level'      }   // UG / GR
   ],
+
+  // --- Badge feed (card office) -> master ---------------------------------
+  // The feed arrives via Phase 2 (SFTP landing -> GCS -> Cloud Run parser).
+  // These header names are provisional and MUST be confirmed against a real
+  // file before the matcher is trusted; assertOrphanRateAcceptable_ is the
+  // backstop that turns a wrong guess into a loud failure instead of a
+  // silently empty match.
+  COL_FEED_STUDENT_ID: 'Student ID',
+  COL_FEED_BADGE_ID: 'Badge ID',
 
   // --- Master list columns (bound by NAME, never by index) ----------------
   COL_STUDENT_ID: 'Student ID',
@@ -119,6 +129,9 @@ var CONFIG_DEFAULTS_ = {
   // point: it puts a person in the loop at the single moment the stakes peak.
   CIRCUIT_BREAKER_DROP_PCT: 5,   // block the export if active count falls >5%
   ORPHAN_ALERT_PCT: 10,          // a high orphan rate means an ID-format mismatch
+  // Below this many matchable feed rows the orphan check is skipped: on a
+  // five-row test file one genuine orphan is 20% and would block for nothing.
+  MIN_ORPHAN_SAMPLE: 20,
   MIN_BADGE_DIGITS: 4,
   MAX_BADGE_DIGITS: 10,
 

@@ -86,14 +86,14 @@ function scanRows_(rows, cfg) {
     }
 
     // A badge number filed into EnrolType (observed: 41998).
-    if (enrol && isPlausibleBadgeId_(enrol)) {
+    if (enrol && isPlausibleBadgeId_(enrol, cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS)) {
       add(id, DQ_ISSUES.BADGE_IN_ENROLTYPE, 'block',
         where + ': EnrolType holds "' + enrol + '", which looks like a badge number');
     }
 
     // --- Badge sanity ---
     if (badge) {
-      if (!isPlausibleBadgeId_(badge)) {
+      if (!isPlausibleBadgeId_(badge, cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS)) {
         add(id, DQ_ISSUES.IMPLAUSIBLE_BADGE, 'block',
           where + ': badge "' + badge + '" is not ' + cfg.MIN_BADGE_DIGITS + '-' +
           cfg.MAX_BADGE_DIGITS + ' digits and would be rejected by the export');
@@ -176,13 +176,10 @@ function runDataQualityScan() {
     };
   });
 
-  // Rewrite rather than append, so the tab always reflects current reality.
-  assertWritable_('DataQuality');
-  var sheet = ensureSheet_('DataQuality', DQ_HEADERS);
-  if (sheet.getLastRow() > 1) {
-    sheet.getRange(2, 1, sheet.getLastRow() - 1, sheet.getLastColumn()).clearContent();
-  }
-  appendRows_('DataQuality', DQ_HEADERS, records);
+  // Rewrite rather than append, so the tab always reflects current reality:
+  // an issue somebody has fixed disappears instead of sitting next to its own
+  // correction, and the row count is the number of open problems.
+  replaceRows_('DataQuality', DQ_HEADERS, records);
 
   var summary = 'Data-quality scan: ' + read.rows.length + ' rows, ' +
     issues.length + ' issue(s).\n' +

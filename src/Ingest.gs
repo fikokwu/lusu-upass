@@ -233,12 +233,7 @@ function runIngestPreview() {
       }
     });
 
-    assertWritable_('IngestPreview');
-    var sheet = ensureSheet_('IngestPreview', INGEST_PREVIEW_HEADERS);
-    if (sheet.getLastRow() > 1) {
-      sheet.getRange(2, 1, sheet.getLastRow() - 1, sheet.getLastColumn()).clearContent();
-    }
-    appendRows_('IngestPreview', INGEST_PREVIEW_HEADERS, records);
+    replaceRows_('IngestPreview', INGEST_PREVIEW_HEADERS, records);
 
     var summary = 'Ingest preview (DRY RUN — master untouched): ' +
       'add ' + totals.add + ', update ' + totals.update +

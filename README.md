@@ -25,12 +25,18 @@ Script Property that could be toggled without a trace.
 
 ```
 src/
-  Util.gs      pure helpers, no Apps Script APIs (unit-tested under node)
-  Config.gs    Script Properties + MASTER_WRITE_ENABLED interlock
-  Sheets.gs    header-name column binding, assertWritable_, locking
+  Util.gs         pure helpers, no Apps Script APIs (unit-tested under node)
+  Config.gs       Script Properties + MASTER_WRITE_ENABLED interlock
+  Sheets.gs       header-name column binding, assertWritable_, locking
+  Ingest.gs       registrar weekly tabs -> master (plans only, pre-cutover)
+  DataQuality.gs  read-only scan for drift that would silently exclude someone
+  Activation.gs   badge matching + the activation engine
 test/
-  util.test.js    currency/ID parsing against real production values
-  sheets.test.js  interlock + column binding against the real header row
+  util.test.js        currency/ID parsing against real production values
+  sheets.test.js      interlock + column binding against the real header row
+  ingest.test.js      the four legacy ingest defects, each as a case
+  dataquality.test.js drift drawn from the production sheet, not invented
+  activation.test.js  the rule, row collisions, transitions, orphan guard
 ```
 
 ## Two bugs the helpers exist to prevent
@@ -74,6 +80,58 @@ row is `Campus = ORIL`, at $160 versus Thunder Bay's $282. The campus filter and
 the fee rule are deliberately redundant; each independently stops an Orillia
 student reaching Thunder Bay Transit.
 
+## Every decision says why
+
+An inactive student always carries a reason code — `NO_QUALIFYING_FEE`,
+`NO_BADGE`, `BADGE_NOT_PLAUSIBLE`, `CAMPUS_BLANK`, `CAMPUS_NOT_EXPORTED`,
+`DUPLICATE_BADGE`, … — and all failing reasons are collected, not just the
+first. Someone with no fee *and* no card needs both dealt with; reporting only
+the fee sends them away to pay and be refused again for the card.
+
+`CAMPUS_BLANK` is deliberately separate from `CAMPUS_NOT_EXPORTED`. "We do not
+know where this student is" is a data gap to chase; "this student is in Orillia"
+is the system working. One code for both loses that distinction.
+
+The legacy script computed activation inline inside the export loop, so a
+student who fell out of the file left no record at all. When they were refused
+at the farebox there was nothing to look at. Here a student going active →
+inactive is logged as a `DEACTIVATE` carrying the reason, and a new card is a
+`REPLACE` naming the credential that just stopped working.
+
+`STUDENT_ROW_MISSING` is its own code for a reason: a previously active student
+whose master row has vanished entirely is the signature of an ingest having
+deleted rows, not of a student leaving, and it must not be skimmed past among
+the ordinary deactivations.
+
+## Activation state lives in our own tab
+
+Before cutover we cannot write `Active` / `ActivatedAt` to the master, so
+`runActivation()` keeps the state in a `Badges` tab — a shadow of what the
+master will hold at Phase 5 — and appends changes to `ActivationLog`. It reads
+the master and writes neither, so it can run as often as we like while the
+legacy script stays live.
+
+Two collisions are resolved there, both deliberately:
+
+- **Two rows, one student.** The first wins. Otherwise the outcome depends on
+  which row happens to sit lower in the sheet.
+- **Two rows, one badge.** The first stays **active**. PIM keys on the
+  credential, not on a person, and someone is physically carrying that card —
+  deactivating both would take a real rider off the bus to punish a clerical
+  error. The duplicate is flagged for a human instead.
+
+## A feed that matches nothing is a blocked run, not a quiet one
+
+`matchBadges_()` normalises IDs on both sides, and
+`assertOrphanRateAcceptable_()` refuses to proceed when more than
+`ORPHAN_ALERT_PCT` of a feed matches no student. A feed that orphans everything
+almost never means the card office issued cards to strangers — it means the two
+sides are keyed differently, or it is the wrong file. Left alone it writes no
+badges, reports success, and drops those students from the next export.
+
+Feeds below `MIN_ORPHAN_SAMPLE` rows are exempt: one genuine orphan in a
+five-row test file is 20% and would block for nothing.
+
 ## Nothing is silently excluded
 
 The export filters on `Campus === 'TBAY'`, and in the staging copy **Campus is
@@ -111,9 +169,10 @@ fails fast and by name when one is missing.
 ## Status
 
 - [x] Phase 0 — legacy archived and frozen, project scaffolded
-- [ ] Phase 1 — foundation (helpers done; ingest + data-quality scan pending)
+- [x] Phase 1 — foundation: helpers, ingest planner, data-quality scan
 - [ ] Phase 2 — GCP inbound (SFTP landing → GCS → Cloud Run parser)
-- [ ] Phase 3 — badge matching + activation engine
+- [x] Phase 3 — badge matching + activation engine (state in our `Badges` tab;
+      writing it through to the master is part of the Phase 5 cutover)
 - [ ] Phase 4 — `pim-upload` on Cloud Run + hardened export builder
 - [ ] Phase 5 — cutover, then Azure decommission
 - [ ] Phase 6 — staff web app
