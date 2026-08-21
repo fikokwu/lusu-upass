@@ -37,6 +37,8 @@ test/
   ingest.test.js      the four legacy ingest defects, each as a case
   dataquality.test.js drift drawn from the production sheet, not invented
   activation.test.js  the rule, row collisions, transitions, orphan guard
+infra/
+  sftp-landing/   inbound SFTP VM + landing bucket + parser trigger (Terraform)
 ```
 
 ## Two bugs the helpers exist to prevent
@@ -145,6 +147,23 @@ badge number in `EnrolType`, duplicate badges, zero-padding duplicates, and
 `PAID_NO_BADGE`: students who have paid but have no card. **33 students are in
 that last state today.** Closing that gap is the point of this project.
 
+## SFTP has to be built, not enabled
+
+**Google Cloud has no managed SFTP service.** Cloud Storage does not speak the
+protocol and Storage Transfer Service cannot read it, so the two legs cost very
+different amounts:
+
+- **Inbound** — the registrar and card office connect *in* and upload, so we run
+  a server. That is `infra/sftp-landing/`: one hardened VM whose only job is to
+  accept files into a bucket, which notifies the Cloud Run parser. It holds no
+  credential for the master and cannot reach Transit.
+- **Outbound** — we connect *out* to Transit, so `pim-upload` is just a Cloud
+  Run job with an SFTP client and a pinned host key. No server.
+
+Azure Blob Storage has native SFTP, which is very likely how the legacy
+pipeline did this. There is no equivalent to migrate onto; the VM is the cost of
+finishing the Azure decommission.
+
 ## Facility codes
 
 Every badge is emitted **once per facility code** (`2922` and `1943`), so the
@@ -170,7 +189,8 @@ fails fast and by name when one is missing.
 
 - [x] Phase 0 — legacy archived and frozen, project scaffolded
 - [x] Phase 1 — foundation: helpers, ingest planner, data-quality scan
-- [ ] Phase 2 — GCP inbound (SFTP landing → GCS → Cloud Run parser)
+- [ ] Phase 2 — GCP inbound: landing VM, bucket and Pub/Sub trigger done
+      (`infra/sftp-landing/`); the Cloud Run parser is next
 - [x] Phase 3 — badge matching + activation engine (state in our `Badges` tab;
       writing it through to the master is part of the Phase 5 cutover)
 - [ ] Phase 4 — `pim-upload` on Cloud Run + hardened export builder

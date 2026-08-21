@@ -11,11 +11,13 @@ secrets/
 # Node
 node_modules/
 
-# Terraform
+# Terraform — tfvars name real people's keys and real egress ranges
 .terraform/
+.terraform.lock.hcl
 *.tfstate
 *.tfstate.*
 *.tfvars
+!*.tfvars.example
 
 # OS / editor
 .DS_Store

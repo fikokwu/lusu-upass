@@ -1,0 +1,32 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored —
+# it names real people's keys and real egress ranges.
+
+project_id  = "lusu-upass-prod"
+bucket_name = "lusu-upass-landing"          # must be globally unique
+
+# Keep student records in Canada.
+region = "northamerica-northeast1"
+zone   = "northamerica-northeast1-a"
+
+# The primary control on an internet-facing SSH service. Get these from TSC —
+# do not widen them to make a failing connection work.
+allowed_source_ranges = [
+  "203.0.113.0/24", # Lakehead campus egress — REPLACE
+  "198.51.100.7/32" # card office vendor      — REPLACE
+]
+
+# One account per uploading party, so their prefixes stay separate and access
+# can be revoked one at a time. Removing an entry here locks the account on the
+# next boot.
+sftp_users = {
+  registrar = {
+    public_keys = [
+      "ssh-ed25519 AAAA... registrar-upload@lakeheadu.ca"
+    ]
+  }
+  cardoffice = {
+    public_keys = [
+      "ssh-ed25519 AAAA... cardoffice-upload@lakeheadu.ca"
+    ]
+  }
+}
