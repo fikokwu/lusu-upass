@@ -18,13 +18,6 @@
 
 var STAFF_SEARCH_LIMIT_ = 50;
 
-function doGet() {
-  return HtmlService.createTemplateFromFile('StaffApp')
-    .evaluate()
-    .setTitle('LUSU U-Pass — Staff')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
-}
-
 /**
  * Authorise the caller. Pure so the fail-closed behaviour is directly testable.
  *

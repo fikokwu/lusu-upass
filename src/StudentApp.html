@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #16181d; --muted: #5c6470; --line: #dfe3e9;
+    --panel: #f6f7f9; --ok: #146c43; --okbg: #e8f5ee; --warn: #8a5a00; --warnbg: #fdf4e3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161a; --fg: #e8eaed; --muted: #9aa3ae; --line: #2c3038;
+      --panel: #1c1f25; --ok: #6fcf97; --okbg: #16291f; --warn: #e0b252; --warnbg: #2a2213;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 560px; margin: 0 auto; padding: 32px 20px 48px; }
+  h1 { font-size: 15px; font-weight: 650; letter-spacing: .02em; color: var(--muted);
+       text-transform: uppercase; margin: 0 0 24px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 20px; background: var(--panel); }
+  .card.active { background: var(--okbg); border-color: var(--ok); }
+  .card.inactive { background: var(--warnbg); border-color: var(--warn); }
+  .headline { font-size: 21px; font-weight: 650; line-height: 1.35; margin: 0; }
+  .action { margin: 14px 0 0; }
+  .hello { color: var(--muted); font-size: 15px; margin: 0 0 6px; }
+  .timing { color: var(--muted); font-size: 14px; margin: 20px 0 0; }
+  .ref { color: var(--muted); font-size: 13px; margin: 16px 0 0;
+         font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .loading { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lakehead U-Pass</h1>
+  <div id="out"><p class="loading">Checking your U-Pass…</p></div>
+</main>
+
+<script>
+// Built as DOM nodes with textContent. The name comes from a spreadsheet that
+// staff edit by hand, so it is never concatenated into innerHTML.
+function el(tag, text, cls) {
+  var n = document.createElement(tag);
+  if (text != null) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+
+function render(s) {
+  var out = document.getElementById('out');
+  while (out.firstChild) out.removeChild(out.firstChild);
+
+  if (!s.available || !s.known) {
+    var box = el('div', null, 'card');
+    box.appendChild(el('p', s.message, 'headline'));
+    out.appendChild(box);
+    return;
+  }
+
+  var card = el('div', null, 'card ' + (s.active ? 'active' : 'inactive'));
+  if (s.firstName) card.appendChild(el('p', 'Hi ' + s.firstName + ',', 'hello'));
+  card.appendChild(el('p', s.headline, 'headline'));
+  if (s.action) card.appendChild(el('p', s.action, 'action'));
+  out.appendChild(card);
+
+  if (s.timing) out.appendChild(el('p', s.timing, 'timing'));
+  // A short code so the office and the student are talking about the same
+  // thing when one of them phones the other.
+  if (s.reference) out.appendChild(el('p', 'Reference: ' + s.reference, 'ref'));
+}
+
+google.script.run
+  .withSuccessHandler(render)
+  .withFailureHandler(function (e) {
+    render({ available: true, known: false,
+             message: 'Something went wrong checking your U-Pass. Please try again shortly.' });
+    console.error(e);
+  })
+  .studentStatus();
+</script>
+</body>
+</html>

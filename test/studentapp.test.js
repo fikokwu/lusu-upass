@@ -1,0 +1,192 @@
+/**
+ * Tests for the student lookup.
+ *
+ * This page is reachable by every account in the domain and reads a sheet
+ * holding names, fee status and card numbers. So the cases here are mostly
+ * about what it must refuse: identifying anyone by a typed ID, guessing at a
+ * name, or answering at all before cutover.
+ */
+
+const test = require('node:test');
+const assert = require('node:assert');
+const { loadScope, fakeSheet, MASTER_HEADERS } = require('./_harness');
+
+const FILES = [
+  'src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Activation.gs', 'src/StudentApp.gs'
+];
+const EXPOSE = [
+  'resolveStudentByEmail_', 'studentAnswer_', 'STUDENT_DIRECTORY_HEADERS',
+  'STUDENT_REASON_PRIORITY_', 'STUDENT_REASON_TEXT_',
+  'INACTIVE_REASONS', 'readObjects_', 'CONFIG_', 'field_'
+];
+const load = () => loadScope(FILES, EXPOSE);
+
+const rows = (S, list) =>
+  S.readObjects_(fakeSheet('UPass_Master_list', [MASTER_HEADERS, ...list]), []).rows;
+
+/** [id, first, last, slbus, slbuo, status, campus, level, enrol, optin, repl, badge] */
+const r = (id, over = {}) => {
+  const base = [id, 'Jane', 'Doe', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', ''];
+  const idx = { first: 1, slbus: 3, slbuo: 4, campus: 6, optin: 9, badge: 11 };
+  Object.keys(over).forEach((k) => { base[idx[k]] = over[k]; });
+  return base;
+};
+
+const directory = (S, list) =>
+  S.readObjects_(fakeSheet('StudentDirectory', [S.STUDENT_DIRECTORY_HEADERS, ...list]), []).rows;
+
+// --- identity -------------------------------------------------------------
+
+test('a signed-in address resolves through the directory tab', () => {
+  const S = load();
+  const found = S.resolveStudentByEmail_(
+    'jdoe@lakeheadu.ca',
+    rows(S, [r('9613')]),
+    directory(S, [['jdoe@lakeheadu.ca', '9613', '']]),
+    S.CONFIG_()
+  );
+  assert.ok(found);
+  assert.strictEqual(S.field_(found, 'Student ID'), '9613');
+});
+
+test('directory matching survives zero-padding on either side', () => {
+  const S = load();
+  const found = S.resolveStudentByEmail_(
+    'w@lakeheadu.ca',
+    rows(S, [r('2348')]),
+    directory(S, [['w@lakeheadu.ca', '0002348', '']]),
+    S.CONFIG_()
+  );
+  assert.ok(found, 'the same student is 0002348 in Colleague and 2348 in the master');
+});
+
+test('address matching ignores casing and padding', () => {
+  const S = load();
+  const found = S.resolveStudentByEmail_(
+    '  JDoe@LakeheadU.ca ',
+    rows(S, [r('9613')]),
+    directory(S, [['jdoe@lakeheadu.ca', '9613', '']]),
+    S.CONFIG_()
+  );
+  assert.ok(found);
+});
+
+test('an unknown address resolves to nothing — there is no name fallback', () => {
+  const S = load();
+  // Two students share a name often enough that a name match would show one
+  // person another's fee status.
+  const found = S.resolveStudentByEmail_(
+    'jane.doe@example.com',
+    rows(S, [r('9613')]),
+    directory(S, []),
+    S.CONFIG_()
+  );
+  assert.strictEqual(found, null);
+});
+
+test('an empty address resolves to nothing rather than the first row', () => {
+  const S = load();
+  assert.strictEqual(
+    S.resolveStudentByEmail_('', rows(S, [r('9613')]), directory(S, [['', '9613', '']]), S.CONFIG_()),
+    null
+  );
+});
+
+test('a directory entry pointing at a missing student resolves to nothing', () => {
+  const S = load();
+  const found = S.resolveStudentByEmail_(
+    'ghost@lakeheadu.ca',
+    rows(S, [r('9613')]),
+    directory(S, [['ghost@lakeheadu.ca', '999999', '']]),
+    S.CONFIG_()
+  );
+  assert.strictEqual(found, null);
+});
+
+// --- what a student is told -----------------------------------------------
+
+test('an active student is told so, with no action to take', () => {
+  const S = load();
+  const a = S.studentAnswer_(rows(S, [r('9613', { slbus: 'CA$282.00', badge: '39070' })])[0], S.CONFIG_());
+  assert.strictEqual(a.active, true);
+  assert.match(a.headline, /active/i);
+  assert.strictEqual(a.action, '');
+});
+
+test('paid but no card gets the one instruction that fixes it', () => {
+  const S = load();
+  // The 33 students this whole project exists for.
+  const a = S.studentAnswer_(rows(S, [r('9613', { slbus: 'CA$282.00', badge: '' })])[0], S.CONFIG_());
+  assert.strictEqual(a.active, false);
+  assert.strictEqual(a.reference, 'NO_BADGE');
+  assert.match(a.action, /photo ID/i);
+});
+
+test('the contact placeholder is filled in, never shown raw', () => {
+  const S = load();
+  const a = S.studentAnswer_(rows(S, [r('9613', { slbus: 'CA$282.00', badge: '' })])[0], S.CONFIG_());
+  assert.ok(!a.action.includes('%s'), `unsubstituted placeholder in: ${a.action}`);
+  assert.match(a.action, /LUSU U-Pass office/);
+});
+
+test('an Orillia student is not sent to collect a Thunder Bay card', () => {
+  const S = load();
+  // Definitive, so it outranks every other reason: the trip would be wasted.
+  const a = S.studentAnswer_(
+    rows(S, [r('9245', { slbuo: 'CA$160.00', campus: 'ORIL', badge: '' })])[0], S.CONFIG_()
+  );
+  assert.strictEqual(a.reference, 'CAMPUS_NOT_EXPORTED');
+  assert.ok(!/photo ID/i.test(a.action), 'must not tell them to come and collect a card');
+});
+
+test('the fee outranks the missing card', () => {
+  const S = load();
+  // Collecting a card you are not entitled to use is also a wasted trip.
+  const a = S.studentAnswer_(rows(S, [r('9613', { slbus: 'CA$0.00', badge: '' })])[0], S.CONFIG_());
+  assert.strictEqual(a.reference, 'NO_QUALIFYING_FEE');
+});
+
+test('a padded text opt-in fee counts as paid for the student too', () => {
+  const S = load();
+  // The currency-as-text bug must not tell a student who paid that they did not.
+  const a = S.studentAnswer_(
+    rows(S, [r('9613', { optin: ' CA$ 282.00 ', badge: '39070' })])[0], S.CONFIG_()
+  );
+  assert.strictEqual(a.active, true);
+});
+
+test('no fee amount, card number or row number is ever returned', () => {
+  const S = load();
+  const a = S.studentAnswer_(rows(S, [r('9613', { slbus: 'CA$282.00', badge: '39070' })])[0], S.CONFIG_());
+  const keys = Object.keys(a).sort();
+  assert.deepStrictEqual(keys, ['action', 'active', 'firstName', 'headline', 'reference']);
+});
+
+test('every reason code the engine can produce has student-facing wording', () => {
+  const S = load();
+  // A code with no wording would render a student a blank page at the one
+  // moment they need an instruction.
+  Object.keys(S.INACTIVE_REASONS).forEach((code) => {
+    if (code === 'STUDENT_ROW_MISSING') return; // a transition, never a live row state
+    assert.ok(S.STUDENT_REASON_TEXT_[code], `${code} has no student-facing text`);
+    assert.ok(S.STUDENT_REASON_PRIORITY_.includes(code), `${code} is not in the priority order`);
+  });
+});
+
+test('an unrecognised reason still produces a usable answer', () => {
+  const S = load();
+  const a = S.studentAnswer_(rows(S, [r('', { badge: '' })])[0], S.CONFIG_());
+  assert.strictEqual(a.active, false);
+  assert.ok(a.headline.length > 0);
+  assert.ok(a.action.length > 0);
+});
+
+// --- the publication gate -------------------------------------------------
+
+test('the student page ships disabled', () => {
+  const S = load();
+  // Until cutover the legacy script is what PIM reads, while this page answers
+  // from the corrected rule. "You are active" while the legacy export drops
+  // you is worse than showing nothing.
+  assert.strictEqual(S.CONFIG_().STUDENT_APP_ENABLED, false);
+});

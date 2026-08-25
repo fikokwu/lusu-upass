@@ -32,8 +32,11 @@ src/
   DataQuality.gs  read-only scan for drift that would silently exclude someone
   Activation.gs   badge matching + the activation engine
   Export.gs       token builder, circuit breaker, legacy-diff gate
+  WebApp.gs       the single doGet; routes to the staff or student page
   StaffApp.gs     staff web app — server side
   StaffApp.html   staff web app — page
+  StudentApp.gs   student lookup — server side
+  StudentApp.html student lookup — page
 test/
   util.test.js        currency/ID parsing against real production values
   sheets.test.js      interlock + column binding against the real header row
@@ -42,6 +45,7 @@ test/
   activation.test.js  the rule, row collisions, transitions, orphan guard
   export.test.js      tokens, the Phase 5 diff gate, the circuit breaker
   staffapp.test.js    fail-closed auth, lookup, the assignment guard
+  studentapp.test.js  identity, what a student is told, the publication gate
 infra/
   sftp-landing/   inbound SFTP VM + landing bucket + parser trigger (Terraform)
   pim-upload/     Cloud Run service that hands the file to Transit over SFTP
@@ -234,6 +238,46 @@ Two things worth knowing about it:
   deduplicates tokens, so a shared card would never surface as an error; it
   would just hand one student's access to the other.
 
+## A student is identified by their account, never by a typed ID
+
+The student page answers one question — is my U-Pass working, and if not, what
+do I do — and the whole design turns on that rule.
+
+The master holds names, fee status and card numbers. If the page accepted a
+typed student number, anyone could read anyone; student numbers are short,
+sequential and printed on every card, so it would also be trivially enumerable.
+`studentStatus()` therefore **takes no arguments**: identity comes from
+`Session.getActiveUser()` and nowhere else, there is no restricted "look up
+someone else" path, and there is no name-matching fallback — two students share
+a name often enough that a wrong match would show one person another's fees.
+
+A student we cannot identify is told so and pointed at a human. That is the
+whole failure path.
+
+The master has no email column, so the mapping lives in our own
+`StudentDirectory` tab until the registrar ingest can supply one.
+`SOURCE_EMAIL_COLUMN` is left **blank rather than guessed**: a wrong Colleague
+field name would match nobody and send every student to the phone.
+
+What comes back is deliberately narrow — active or not, one instruction, and a
+short reference code so the office and the student are discussing the same
+thing. No fee amounts, no card numbers, no row numbers. The reasons are ordered
+so an Orillia student is never told to come and collect a Thunder Bay card, and
+so nobody is sent to collect a card for a pass they have not paid for.
+
+**`STUDENT_APP_ENABLED` ships `false`.** Until cutover the legacy script is
+still what PIM reads while this page answers from the corrected activation
+rule, and telling a student they are active while the legacy export drops them
+is worse than showing nothing. Turn it on with the interlock, not before.
+
+## One doGet
+
+Apps Script allows exactly one `doGet` per project, and a second definition in
+another file silently wins rather than erroring. Routing lives in `WebApp.gs`
+and nowhere else: the default route is the student page, and staff use
+`?page=staff`. The URL grants nothing — the staff page checks `STAFF_EMAILS`
+server-side on every call it makes.
+
 ## Facility codes
 
 Every badge is emitted **once per facility code** (`2922` and `1943`), so the
@@ -268,4 +312,5 @@ fails fast and by name when one is missing.
 - [ ] Phase 5 — cutover, then Azure decommission
 - [x] Phase 6 — staff web app (worklist and lookup live now; assignment
       unblocks itself at cutover)
-- [ ] Phase 7 — student lookup
+- [x] Phase 7 — student lookup (built and disabled; STUDENT_APP_ENABLED comes
+      on at cutover, once the export diff is clean)

@@ -39,7 +39,7 @@ var CONFIG_DEFAULTS_ = {
     'UPass_Master_list', 'Run Log', 'Processed Tabs', 'Template',
     'MASTER', 'Master', 'Master_list', 'Badges', 'ActivationLog',
     'ExportHistory', 'InboxFiles', 'DataQuality', 'AuditLog',
-    'IngestPreview', 'BadgeFeed'
+    'IngestPreview', 'BadgeFeed', 'StudentDirectory'
   ],
   // Sheet IDs (gid) never ingested — the scratch/pimid paste tab. Excluded by
   // ID because names get renamed and the tab holds several conflicting schemas.
@@ -165,6 +165,26 @@ var CONFIG_DEFAULTS_ = {
   // deployment setting -- is what makes it staff-only, and it fails CLOSED: an
   // empty list authorises nobody rather than everybody.
   STAFF_EMAILS: [],
+
+  // --- Student lookup -----------------------------------------------------
+  //
+  // OFF until cutover, deliberately. Before Phase 5 the legacy script is still
+  // what PIM reads, and this app answers from OUR activation rule -- which is
+  // the corrected one. Telling a student "you are active" while the legacy
+  // export drops them is worse than showing nothing, so publishing the page
+  // early is made impossible rather than merely discouraged.
+  STUDENT_APP_ENABLED: false,
+
+  // How a student is matched to their record. NEVER by an ID they type: the
+  // master holds names, fee status and card numbers, so a typed ID would let
+  // anyone read anyone. Identity comes from the signed-in Google account only.
+  //
+  // The master has no email column today. Until the registrar ingest can add
+  // one, the mapping lives in our own StudentDirectory tab -- see
+  // runBuildStudentDirectory().
+  COL_EMAIL: 'Email',
+  SOURCE_EMAIL_COLUMN: '',       // Colleague field name. Confirm with TSC before setting.
+  SUPPORT_CONTACT: 'the LUSU U-Pass office',
 
   // --- Alerting -----------------------------------------------------------
   // A distribution list, never a single rotating officer's mailbox.
