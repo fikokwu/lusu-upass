@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #16181d; --muted: #5c6470; --line: #dfe3e9;
+    --panel: #f6f7f9; --accent: #1a4d8f; --ok: #146c43; --warn: #8a5a00;
+    --bad: #a5231c; --badbg: #fdeceb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161a; --fg: #e8eaed; --muted: #9aa3ae; --line: #2c3038;
+      --panel: #1c1f25; --accent: #7fb0ee; --ok: #6fcf97; --warn: #e0b252;
+      --bad: #f08a84; --badbg: #331c1a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  header { border-bottom: 1px solid var(--line); padding: 12px 16px; }
+  h1 { font-size: 16px; margin: 0; font-weight: 650; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .banner {
+    background: var(--badbg); color: var(--bad); border-bottom: 1px solid var(--line);
+    padding: 10px 16px; font-size: 13px;
+  }
+  .banner b { font-weight: 650; }
+  nav { display: flex; gap: 4px; padding: 8px 16px 0; border-bottom: 1px solid var(--line); }
+  nav button {
+    background: none; border: 0; border-bottom: 2px solid transparent;
+    padding: 8px 12px; font: inherit; color: var(--muted); cursor: pointer;
+  }
+  nav button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
+  main { padding: 16px; max-width: 900px; }
+  .row {
+    display: flex; gap: 12px; align-items: baseline; justify-content: space-between;
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--panel); margin-bottom: 8px; flex-wrap: wrap;
+  }
+  .name { font-weight: 600; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .reasons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+  .tag {
+    font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    border: 1px solid var(--line); border-radius: 3px; padding: 1px 5px; color: var(--warn);
+  }
+  .tag.ok { color: var(--ok); }
+  input[type=text] {
+    font: inherit; padding: 8px 10px; border: 1px solid var(--line);
+    border-radius: 6px; background: var(--bg); color: var(--fg); width: 260px;
+  }
+  button.go {
+    font: inherit; padding: 8px 14px; border: 1px solid var(--line);
+    border-radius: 6px; background: var(--panel); color: var(--fg); cursor: pointer;
+  }
+  .err {
+    background: var(--badbg); color: var(--bad); border: 1px solid var(--line);
+    border-radius: 6px; padding: 10px 12px; margin: 8px 0; white-space: pre-wrap;
+  }
+  .muted { color: var(--muted); }
+  h2 { font-size: 14px; margin: 20px 0 8px; }
+  .count { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>LUSU U-Pass — Staff</h1>
+  <div class="sub" id="who">Loading…</div>
+</header>
+
+<div class="banner" id="banner" hidden></div>
+
+<nav role="tablist">
+  <button role="tab" id="tab-work" aria-selected="true">Worklist</button>
+  <button role="tab" id="tab-look" aria-selected="false">Lookup</button>
+  <button role="tab" id="tab-stat" aria-selected="false">Last export</button>
+</nav>
+
+<main>
+  <div id="err"></div>
+  <section id="view-work"></section>
+  <section id="view-look" hidden>
+    <input type="text" id="q" placeholder="Student ID or name" autocomplete="off">
+    <button class="go" id="search">Search</button>
+    <div id="results"></div>
+  </section>
+  <section id="view-stat" hidden></section>
+</main>
+
+<script>
+// Everything below builds DOM nodes and sets textContent. Nothing from the
+// spreadsheet is ever concatenated into innerHTML: staff edit those cells by
+// hand, so a name containing markup would otherwise execute here.
+function el(tag, text, cls) {
+  var n = document.createElement(tag);
+  if (text != null) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+
+function showError(e) {
+  var box = document.getElementById('err');
+  clear(box);
+  box.appendChild(el('div', (e && e.message) ? e.message : String(e), 'err'));
+}
+function clearError() { clear(document.getElementById('err')); }
+
+function studentRow(s, opts) {
+  var wrap = el('div', null, 'row');
+  var left = el('div');
+
+  var name = (s.firstName + ' ' + s.lastName).trim() || '(no name on file)';
+  left.appendChild(el('div', name, 'name'));
+  left.appendChild(el('div',
+    'ID ' + s.studentId + ' · row ' + s.row +
+    ' · campus ' + (s.campus || '—') +
+    ' · badge ' + (s.badgeId || '—'), 'meta'));
+
+  var tags = el('div', null, 'reasons');
+  if (s.active) {
+    tags.appendChild(el('span', 'ACTIVE', 'tag ok'));
+  } else {
+    s.reasons.forEach(function (r) { tags.appendChild(el('span', r, 'tag')); });
+  }
+  left.appendChild(tags);
+  wrap.appendChild(left);
+
+  if (opts && opts.assign) {
+    var box = el('div');
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'Badge number';
+    input.style.width = '130px';
+    var btn = el('button', 'Assign', 'go');
+    btn.onclick = function () {
+      clearError();
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+      google.script.run
+        .withSuccessHandler(function () { loadWorklist(); })
+        .withFailureHandler(function (e) {
+          btn.disabled = false; btn.textContent = 'Assign'; showError(e);
+        })
+        .staffAssignBadge(s.studentId, input.value);
+    };
+    box.appendChild(input);
+    box.appendChild(btn);
+    wrap.appendChild(box);
+  }
+  return wrap;
+}
+
+function loadStatus() {
+  google.script.run.withSuccessHandler(function (st) {
+    document.getElementById('who').textContent = 'Signed in as ' + st.email;
+
+    var banner = document.getElementById('banner');
+    if (!st.masterWriteEnabled) {
+      clear(banner);
+      banner.hidden = false;
+      banner.appendChild(el('b', 'Pre-cutover: read-only. '));
+      banner.appendChild(document.createTextNode(
+        'The legacy script is still what Transit reads, so badge assignment is ' +
+        'blocked here. Record badges in ' + st.masterSheet + ' as usual — this ' +
+        'app will not put a student on a bus yet.'));
+    } else {
+      banner.hidden = true;
+    }
+
+    var v = document.getElementById('view-stat');
+    clear(v);
+    if (!st.lastExport) {
+      v.appendChild(el('p', 'No export has run yet.', 'muted'));
+      return;
+    }
+    var e = st.lastExport;
+    v.appendChild(el('h2', 'Last export'));
+    var d = el('div', null, 'row');
+    var l = el('div');
+    l.appendChild(el('div', e.status + ' · ' + e.activeStudents + ' active students · ' +
+      e.tokens + ' credentials', 'name'));
+    l.appendChild(el('div', e.timestamp, 'meta'));
+    if (e.notes) l.appendChild(el('div', e.notes, 'meta'));
+    d.appendChild(l);
+    v.appendChild(d);
+  }).withFailureHandler(showError).staffStatus();
+}
+
+function loadWorklist() {
+  var v = document.getElementById('view-work');
+  clear(v);
+  v.appendChild(el('p', 'Loading…', 'muted'));
+
+  google.script.run.withSuccessHandler(function (w) {
+    clear(v);
+    clearError();
+
+    v.appendChild(el('h2', 'Paid, no card — cannot ride (' + w.counts.paidNoBadge + ')'));
+    if (!w.paidNoBadge.length) {
+      v.appendChild(el('p', 'Nobody is in this state. This is the goal.', 'muted'));
+    }
+    w.paidNoBadge.forEach(function (s) {
+      v.appendChild(studentRow(s, { assign: true }));
+    });
+
+    v.appendChild(el('h2', 'Paid, campus unknown — eligibility undecidable (' +
+      w.counts.blankCampusPaid + ')'));
+    if (!w.blankCampusPaid.length) {
+      v.appendChild(el('p', 'None.', 'muted'));
+    }
+    w.blankCampusPaid.forEach(function (s) { v.appendChild(studentRow(s, {})); });
+  }).withFailureHandler(function (e) { clear(v); showError(e); }).staffWorklist();
+}
+
+function doSearch() {
+  var v = document.getElementById('results');
+  clear(v);
+  clearError();
+  v.appendChild(el('p', 'Searching…', 'muted'));
+
+  google.script.run.withSuccessHandler(function (r) {
+    clear(v);
+    if (!r.matches.length) {
+      v.appendChild(el('p', 'No student matched.', 'muted'));
+      return;
+    }
+    // A silently truncated list at a counter means someone gets told they are
+    // not in the system.
+    if (r.truncated) {
+      v.appendChild(el('p', 'Showing ' + r.matches.length + ' of ' + r.total +
+        ' matches — narrow the search.', 'muted'));
+    }
+    r.matches.forEach(function (s) { v.appendChild(studentRow(s, { assign: true })); });
+  }).withFailureHandler(function (e) { clear(v); showError(e); }).staffLookup(
+    document.getElementById('q').value);
+}
+
+var TABS = [
+  ['tab-work', 'view-work'],
+  ['tab-look', 'view-look'],
+  ['tab-stat', 'view-stat']
+];
+TABS.forEach(function (pair) {
+  document.getElementById(pair[0]).onclick = function () {
+    TABS.forEach(function (p) {
+      document.getElementById(p[0]).setAttribute('aria-selected', String(p[0] === pair[0]));
+      document.getElementById(p[1]).hidden = p[0] !== pair[0];
+    });
+  };
+});
+
+document.getElementById('search').onclick = doSearch;
+document.getElementById('q').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') doSearch();
+});
+
+loadStatus();
+loadWorklist();
+</script>
+</body>
+</html>

@@ -1,0 +1,283 @@
+/**
+ * Staff web app — server side.
+ *
+ * What the counter needs, in order of how often they will need it:
+ *   1. The worklist. Who has paid and cannot ride (33 students today). This is
+ *      the reason the project exists, and it works right now, read-only.
+ *   2. Lookup. A student at the desk asks why their card does not work; the
+ *      answer is the reason codes the activation engine already records.
+ *   3. Assignment. Recording a badge against a student.
+ *
+ * (3) writes to UPass_Master_list and is therefore BLOCKED until Phase 5 by the
+ * same interlock as everything else. That is deliberate and the UI says so
+ * plainly rather than hiding the button: an app that appears to assign a badge
+ * while the legacy script is still the thing PIM reads would send staff away
+ * believing a student was sorted when nothing had changed. There is no parallel
+ * write path to reconcile later — at cutover the same button starts working.
+ */
+
+var STAFF_SEARCH_LIMIT_ = 50;
+
+function doGet() {
+  return HtmlService.createTemplateFromFile('StaffApp')
+    .evaluate()
+    .setTitle('LUSU U-Pass — Staff')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+/**
+ * Authorise the caller. Pure so the fail-closed behaviour is directly testable.
+ *
+ * A web app deployed with domain access is reachable by every account in the
+ * domain — students included — so this allowlist, not the deployment setting,
+ * is what makes the app staff-only. An empty list therefore authorises NOBODY:
+ * a misconfiguration must lock staff out, never let students in.
+ */
+function assertStaff_(email, cfg) {
+  var allow = (cfg.STAFF_EMAILS || []).map(function (e) {
+    return String(e).trim().toLowerCase();
+  }).filter(String);
+
+  if (!allow.length) {
+    throw new Error(
+      'BLOCKED: STAFF_EMAILS is empty, so nobody is authorised. This app is ' +
+      'reachable by every account in the domain, so an empty list locks it ' +
+      'rather than opening it. Set STAFF_EMAILS in Script Properties.'
+    );
+  }
+
+  var me = String(email == null ? '' : email).trim().toLowerCase();
+  if (!me) {
+    throw new Error(
+      'Could not identify you. Sign in with your Lakehead account, and check ' +
+      'the deployment is set to execute as the accessing user.'
+    );
+  }
+  if (allow.indexOf(me) === -1) {
+    throw new Error(me + ' is not on the U-Pass staff list. Ask an administrator to add you.');
+  }
+  return me;
+}
+
+function currentStaff_() {
+  return assertStaff_(Session.getActiveUser().getEmail(), CONFIG_());
+}
+
+/**
+ * Find students by ID or by name. Pure.
+ *
+ * A query containing digits is treated as a student ID and matched exactly
+ * after normalisation, so '0002348' and '2348' both find the one student. Any
+ * other query is a case-insensitive name substring.
+ *
+ * Results are capped, and the cap is REPORTED. A silently truncated list at a
+ * service counter means someone gets told "you are not in the system".
+ */
+function staffSearchRows_(rows, query, cfg) {
+  var q = String(query == null ? '' : query).trim();
+  if (!q) return { matches: [], truncated: false, total: 0 };
+
+  var hits;
+  if (/\d/.test(q)) {
+    var wanted = normalizeStudentId_(q);
+    hits = rows.filter(function (r) {
+      return normalizeStudentId_(field_(r, cfg.COL_STUDENT_ID)) === wanted;
+    });
+  } else {
+    var needle = q.toLowerCase();
+    hits = rows.filter(function (r) {
+      var name = String(field_(r, cfg.COL_FIRST_NAME) || '') + ' ' +
+                 String(field_(r, cfg.COL_LAST_NAME) || '');
+      return name.toLowerCase().indexOf(needle) !== -1;
+    });
+  }
+
+  return {
+    matches: hits.slice(0, STAFF_SEARCH_LIMIT_),
+    truncated: hits.length > STAFF_SEARCH_LIMIT_,
+    total: hits.length
+  };
+}
+
+/**
+ * Everything the counter needs about one student, in one object. Pure.
+ *
+ * Reasons come from the activation engine rather than being re-derived here, so
+ * what a staff member is told matches exactly what the export will do.
+ */
+function describeStudent_(row, cfg) {
+  var d = activationDecision_(row, cfg);
+  var fees = {};
+  cfg.QUALIFYING_FEE_COLUMNS.forEach(function (c) {
+    fees[c] = { raw: String(field_(row, c) == null ? '' : field_(row, c)), value: parseMoney_(field_(row, c)) };
+  });
+
+  return {
+    studentId: d.studentId,
+    rawStudentId: String(field_(row, cfg.COL_STUDENT_ID) == null ? '' : field_(row, cfg.COL_STUDENT_ID)),
+    firstName: String(field_(row, cfg.COL_FIRST_NAME) || ''),
+    lastName: String(field_(row, cfg.COL_LAST_NAME) || ''),
+    campus: d.campus,
+    status: String(field_(row, cfg.COL_STATUS) || ''),
+    badgeId: d.badgeId,
+    fees: fees,
+    paid: d.paid,
+    active: d.active,
+    reasons: d.reasons,
+    row: d._row
+  };
+}
+
+/**
+ * Check an assignment before anything is written. Pure.
+ *
+ * The important case is the second one: a badge already recorded against
+ * someone else. PIM keys on the credential rather than on a person, so
+ * assigning one card to two students hands the second student's access to the
+ * first — and the export deduplicates, so it would never show up as an error.
+ */
+function validateBadgeAssignment_(studentId, badgeId, rows, cfg) {
+  var id = normalizeStudentId_(studentId);
+  var badge = String(badgeId == null ? '' : badgeId).trim();
+
+  if (!id) throw new Error('No student ID given.');
+
+  if (!isPlausibleBadgeId_(badge, cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS)) {
+    throw new Error(
+      'Badge "' + badge + '" is not ' + cfg.MIN_BADGE_DIGITS + '-' +
+      cfg.MAX_BADGE_DIGITS + ' digits. The export would reject it, so it is ' +
+      'refused here instead of failing silently later.'
+    );
+  }
+
+  var target = null;
+  var conflict = null;
+  rows.forEach(function (r) {
+    var rid = normalizeStudentId_(field_(r, cfg.COL_STUDENT_ID));
+    if (rid === id && !target) target = r;
+    var rb = String(field_(r, cfg.COL_BADGE_ID) == null ? '' : field_(r, cfg.COL_BADGE_ID)).trim();
+    if (rb === badge && rid !== id && !conflict) conflict = r;
+  });
+
+  if (!target) throw new Error('Student ' + id + ' is not in the master list.');
+
+  if (conflict) {
+    throw new Error(
+      'Badge ' + badge + ' is already recorded against student ' +
+      normalizeStudentId_(field_(conflict, cfg.COL_STUDENT_ID)) + ' (row ' + conflict._row +
+      '). Two students cannot share one card — the export would give that ' +
+      'credential to whichever row comes first.'
+    );
+  }
+
+  var previous = String(field_(target, cfg.COL_BADGE_ID) == null ? '' : field_(target, cfg.COL_BADGE_ID)).trim();
+  return { row: target._row, studentId: id, badgeId: badge, previousBadgeId: previous };
+}
+
+// --- Server endpoints called by the page ----------------------------------
+
+/** Header state: who am I, is the interlock on, what did the last export do. */
+function staffStatus() {
+  var email = currentStaff_();
+  var cfg = CONFIG_();
+  var out = {
+    email: email,
+    masterWriteEnabled: MASTER_WRITE_ENABLED,
+    masterSheet: cfg.MASTER_SHEET_NAME,
+    lastExport: null
+  };
+
+  var ss = getSpreadsheet_();
+  var hist = ss.getSheetByName('ExportHistory');
+  if (hist && hist.getLastRow() > 1) {
+    var rows = readObjects_(hist, EXPORT_HISTORY_HEADERS).rows;
+    var last = rows[rows.length - 1];
+    out.lastExport = {
+      timestamp: String(field_(last, 'Timestamp')),
+      activeStudents: field_(last, 'ActiveStudents'),
+      tokens: field_(last, 'Tokens'),
+      status: String(field_(last, 'Status')),
+      notes: String(field_(last, 'Notes'))
+    };
+  }
+  return out;
+}
+
+/**
+ * The worklist: students who have paid and cannot ride.
+ *
+ * Read straight from the master so it is current, rather than from the last
+ * data-quality scan — somebody standing at the counter has usually just been
+ * dealt with, and a stale list sends them away again.
+ */
+function staffWorklist() {
+  currentStaff_();
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var read = readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID, cfg.COL_BADGE_ID, cfg.COL_CAMPUS]);
+
+  var out = { paidNoBadge: [], blankCampusPaid: [], counts: {} };
+
+  read.rows.forEach(function (r) {
+    var d = describeStudent_(r, cfg);
+    if (!d.studentId || !d.paid) return;
+
+    if (d.reasons.indexOf(INACTIVE_REASONS.NO_BADGE) !== -1 &&
+        cfg.EXPORT_CAMPUSES.indexOf(d.campus) !== -1) {
+      out.paidNoBadge.push(d);
+    } else if (d.reasons.indexOf(INACTIVE_REASONS.CAMPUS_BLANK) !== -1) {
+      // Paid, but nobody knows which campus — so eligibility cannot be decided
+      // at all. A different job from "needs a card", hence a separate list.
+      out.blankCampusPaid.push(d);
+    }
+  });
+
+  out.counts = {
+    paidNoBadge: out.paidNoBadge.length,
+    blankCampusPaid: out.blankCampusPaid.length
+  };
+  return out;
+}
+
+/** Look a student up by ID or name. */
+function staffLookup(query) {
+  currentStaff_();
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var read = readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]);
+  var found = staffSearchRows_(read.rows, query, cfg);
+  return {
+    matches: found.matches.map(function (r) { return describeStudent_(r, cfg); }),
+    truncated: found.truncated,
+    total: found.total
+  };
+}
+
+/**
+ * Record a badge against a student.
+ *
+ * BLOCKED until Phase 5. assertWritable_ throws while the legacy script is
+ * still the thing PIM reads, and the page shows that error rather than
+ * pretending the assignment landed.
+ */
+function staffAssignBadge(studentId, badgeId) {
+  var email = currentStaff_();
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+
+  return withLock_(function () {
+    var master = getMasterSheet_();
+    var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_BADGE_ID]);
+    var plan = validateBadgeAssignment_(studentId, badgeId, read.rows, cfg);
+
+    // THE INTERLOCK. Everything above this line is a read.
+    assertWritable_(cfg.MASTER_SHEET_NAME);
+
+    master.getRange(plan.row, col_(read.map, cfg.COL_BADGE_ID)).setValue(plan.badgeId);
+
+    appendRows_('AuditLog', ['Timestamp', 'User', 'Action', 'StudentID', 'Detail'], [{
+      Timestamp: new Date(), User: email, Action: 'ASSIGN_BADGE',
+      StudentID: plan.studentId,
+      Detail: 'row ' + plan.row + ': badge "' + plan.previousBadgeId + '" -> "' + plan.badgeId + '"'
+    }]);
+
+    return plan;
+  });
+}

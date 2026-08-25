@@ -159,6 +159,13 @@ var CONFIG_DEFAULTS_ = {
   CLOUD_RUN_PIM_URL: '',
   SERVICE_ACCOUNT_KEY: '',       // JSON key, Script Property only
 
+  // --- Staff web app ------------------------------------------------------
+  // An Apps Script web app deployed with domain access is reachable by EVERY
+  // account in the domain, students included. This allowlist -- not the
+  // deployment setting -- is what makes it staff-only, and it fails CLOSED: an
+  // empty list authorises nobody rather than everybody.
+  STAFF_EMAILS: [],
+
   // --- Alerting -----------------------------------------------------------
   // A distribution list, never a single rotating officer's mailbox.
   ALERT_RECIPIENTS: [],

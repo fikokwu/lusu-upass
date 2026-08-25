@@ -32,6 +32,8 @@ src/
   DataQuality.gs  read-only scan for drift that would silently exclude someone
   Activation.gs   badge matching + the activation engine
   Export.gs       token builder, circuit breaker, legacy-diff gate
+  StaffApp.gs     staff web app — server side
+  StaffApp.html   staff web app — page
 test/
   util.test.js        currency/ID parsing against real production values
   sheets.test.js      interlock + column binding against the real header row
@@ -39,6 +41,7 @@ test/
   dataquality.test.js drift drawn from the production sheet, not invented
   activation.test.js  the rule, row collisions, transitions, orphan guard
   export.test.js      tokens, the Phase 5 diff gate, the circuit breaker
+  staffapp.test.js    fail-closed auth, lookup, the assignment guard
 infra/
   sftp-landing/   inbound SFTP VM + landing bucket + parser trigger (Terraform)
   pim-upload/     Cloud Run service that hands the file to Transit over SFTP
@@ -201,6 +204,36 @@ Three things stand between a bad run and Transit:
 The export's line ending, trailing newline and sort order are **inferred, not
 observed**. Diff a real legacy file before `DRY_RUN` comes off.
 
+## The staff app tells the truth about what it can do
+
+`StaffApp.gs` + `StaffApp.html`, deployed as an Apps Script web app. Three
+things, in the order the counter needs them:
+
+1. **Worklist** — who has paid and cannot ride. Read straight from the master
+   rather than from the last data-quality scan, because someone standing at the
+   desk has usually just been dealt with and a stale list sends them away again.
+   A second list covers paid-but-campus-unknown, which is a different job.
+2. **Lookup** — a student asks why their card does not work. The answer is the
+   activation engine's reason codes, read from `activationDecision_` rather than
+   re-derived, so a student is never told one thing while the export does
+   another.
+3. **Assignment** — recording a badge. This writes to the master and is
+   therefore **blocked until Phase 5**, and the page says so in a banner instead
+   of hiding the button. An app that appeared to assign a badge while the legacy
+   script is still what PIM reads would send staff away believing a student was
+   sorted when nothing had changed. There is no parallel write path to reconcile
+   later: at cutover the same button starts working.
+
+Two things worth knowing about it:
+
+- **Authorisation fails closed.** A web app deployed with domain access is
+  reachable by every account in the domain, students included. `STAFF_EMAILS` —
+  not the deployment setting — is what makes it staff-only, and an empty list
+  authorises *nobody*.
+- **Assignment refuses a badge already held by someone else.** The export
+  deduplicates tokens, so a shared card would never surface as an error; it
+  would just hand one student's access to the other.
+
 ## Facility codes
 
 Every badge is emitted **once per facility code** (`2922` and `1943`), so the
@@ -233,5 +266,6 @@ fails fast and by name when one is missing.
 - [x] Phase 4 — export builder, circuit breaker and `pim-upload` (running in
       `DRY_RUN` until the legacy diff is clean)
 - [ ] Phase 5 — cutover, then Azure decommission
-- [ ] Phase 6 — staff web app
+- [x] Phase 6 — staff web app (worklist and lookup live now; assignment
+      unblocks itself at cutover)
 - [ ] Phase 7 — student lookup
