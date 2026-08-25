@@ -192,6 +192,96 @@ var CONFIG_DEFAULTS_ = {
   DRY_RUN: true
 };
 
+/** Without these nothing can run at all. */
+var REQUIRED_PROPERTIES_ = ['MASTER_SPREADSHEET_ID'];
+
+/**
+ * Report what is wired and what is not. Pure, so the advice is testable.
+ *
+ * Written as a checklist because the failure modes are all quiet ones: an
+ * empty STAFF_EMAILS locks you out of your own app, an unset
+ * SOURCE_EMAIL_COLUMN makes the student page unable to identify anybody, and a
+ * disabled student app makes the default web-app URL look broken. None of
+ * those announce themselves.
+ */
+function describeSetup_(cfg, masterWriteEnabled) {
+  var missing = [];
+  var warnings = [];
+  var notes = [];
+
+  REQUIRED_PROPERTIES_.forEach(function (k) {
+    if (!cfg[k]) missing.push(k + ' — nothing can read the master without it.');
+  });
+
+  if (!cfg.SOURCE_SPREADSHEET_ID) {
+    warnings.push('SOURCE_SPREADSHEET_ID is unset — the registrar ingest cannot run.');
+  }
+  if (!(cfg.STAFF_EMAILS || []).length) {
+    warnings.push('STAFF_EMAILS is empty — the staff app authorises NOBODY. It fails ' +
+      'closed on purpose, so set this before deploying or you will lock yourself out.');
+  }
+  if (!cfg.SOURCE_EMAIL_COLUMN) {
+    warnings.push('SOURCE_EMAIL_COLUMN is unset — runBuildStudentDirectory() cannot map ' +
+      'anyone, so the student page can identify nobody. Confirm the Colleague field name with TSC.');
+  }
+  if (!cfg.STUDENT_APP_ENABLED) {
+    notes.push('STUDENT_APP_ENABLED is false, so the default web-app URL shows ' +
+      '"not available yet". That is correct before cutover — the staff app is at ?page=staff.');
+  }
+  if (!masterWriteEnabled) {
+    notes.push('MASTER_WRITE_ENABLED is false, so every write to ' + cfg.MASTER_SHEET_NAME +
+      ' is blocked. That is correct until Phase 5.');
+  }
+
+  return { ready: missing.length === 0, missing: missing, warnings: warnings, notes: notes };
+}
+
+/**
+ * Run this from the Apps Script editor to see what still needs wiring.
+ */
+function checkSetup() {
+  var r = describeSetup_(CONFIG_(), MASTER_WRITE_ENABLED);
+  var lines = [r.ready ? 'Setup OK.' : 'NOT READY.'];
+  r.missing.forEach(function (m) { lines.push('  MISSING  ' + m); });
+  r.warnings.forEach(function (m) { lines.push('  WARNING  ' + m); });
+  r.notes.forEach(function (m) { lines.push('  note     ' + m); });
+  var text = lines.join('\n');
+  console.log(text);
+  return text;
+}
+
+/**
+ * Set Script Properties in one go.
+ *
+ * Takes an object rather than hardcoding values, so a real spreadsheet ID
+ * never ends up committed. Unknown keys are rejected: a typo'd property name
+ * would otherwise be accepted silently and simply never read.
+ *
+ *   setupProperties_({ MASTER_SPREADSHEET_ID: '1abc…', STAFF_EMAILS: 'a@x.ca,b@x.ca' })
+ */
+function setupProperties_(values) {
+  if (!values || !Object.keys(values).length) {
+    throw new Error('setupProperties_({KEY: value, …}). Known keys: ' +
+      Object.keys(CONFIG_DEFAULTS_).join(', '));
+  }
+  var unknown = Object.keys(values).filter(function (k) {
+    return !CONFIG_DEFAULTS_.hasOwnProperty(k);
+  });
+  if (unknown.length) {
+    throw new Error('Unknown propert' + (unknown.length > 1 ? 'ies' : 'y') + ': ' +
+      unknown.join(', ') + '. A misspelled name would be stored and never read.');
+  }
+
+  var flat = {};
+  Object.keys(values).forEach(function (k) {
+    var v = values[k];
+    flat[k] = Array.isArray(v) ? v.join(',') : String(v);
+  });
+  PropertiesService.getScriptProperties().setProperties(flat);
+  resetConfigCache_();
+  return checkSetup();
+}
+
 var CONFIG_CACHE_ = null;
 
 /** Memoised config: Script Properties layered over CONFIG_DEFAULTS_. */

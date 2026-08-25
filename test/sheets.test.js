@@ -18,7 +18,7 @@ const { fakeSheet, MASTER_HEADERS, SRC_FILES: FILES } = harness;
 const EXPOSE = [
   'normalize_', 'parseMoney_', 'isNonZeroFee_', 'normalizeStudentId_',
   'CONFIG_', 'resetConfigCache_', 'requireConfig_',
-  'assertWritable_', 'getColumnMap_', 'col_', 'readObjects_', 'field_',
+  'assertWritable_', 'getColumnMap_', 'col_', 'readObjects_', 'field_', 'describeSetup_',
   'setMasterWrite: function (v) { MASTER_WRITE_ENABLED = v; }',
   'getMasterWrite: function () { return MASTER_WRITE_ENABLED; }'
 ];
@@ -166,4 +166,28 @@ test('activation survives a fee rate change without a code edit', () => {
     ['9613', 'Jane', 'Doe', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '39070']
   ]);
   assert.strictEqual(qualifies(S.readObjects_(zero, ['Student ID']).rows[0]), false);
+});
+
+test('describeSetup_ warns that an empty staff list locks you out', () => {
+  const S = loadScope(FILES);
+  // The single most likely deployment mistake: deploy, open the app, and find
+  // the fail-closed allowlist has locked out the person who deployed it.
+  const r = S.describeSetup_({ MASTER_SPREADSHEET_ID: 'x', STAFF_EMAILS: [] }, false);
+  assert.ok(r.warnings.some((w) => /lock yourself out/.test(w)));
+});
+
+test('describeSetup_ reports a missing master ID as not ready', () => {
+  const S = loadScope(FILES);
+  const r = S.describeSetup_({ MASTER_SPREADSHEET_ID: '' }, false);
+  assert.strictEqual(r.ready, false);
+  assert.ok(r.missing.some((m) => /MASTER_SPREADSHEET_ID/.test(m)));
+});
+
+test('describeSetup_ explains the disabled student page rather than flagging it as broken', () => {
+  const S = loadScope(FILES);
+  const r = S.describeSetup_(
+    { MASTER_SPREADSHEET_ID: 'x', STAFF_EMAILS: ['a@x.ca'], STUDENT_APP_ENABLED: false }, false
+  );
+  assert.strictEqual(r.ready, true, 'a disabled student page is correct, not an error');
+  assert.ok(r.notes.some((n) => /\?page=staff/.test(n)));
 });
