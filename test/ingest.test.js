@@ -225,10 +225,122 @@ test('planning is pure — it mutates neither source nor master rows', () => {
   assert.strictEqual(JSON.stringify({ master, source }), before);
 });
 
+// --- the registrar owns the price -----------------------------------------
+
+test('the price is stamped back from the registrar on every run', () => {
+  const S = load();
+  // The master's fee cells are a mirror of Colleague, not something anyone
+  // authors by hand. A figure left over from last year, or one typed at the
+  // counter to make a student active, is overwritten rather than preserved.
+  const master = rowsFrom(S, MASTER_HEADERS, [
+    ['777010', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '']
+  ]);
+  const source = rowsFrom(S, SOURCE_HEADERS, [
+    ['777010', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG']
+  ]);
+  const plan = S.computeIngestPlan_(source, master, S.CONFIG_());
+
+  assert.strictEqual(plan.priceStamps.length, 1);
+  assert.strictEqual(plan.priceStamps[0]._row, 2, 'must carry the master row to write to');
+  assert.strictEqual(plan.priceStamps[0].values['SLBUS'], 'CA$316.00');
+});
+
+test('a formatting-only price difference is still stamped', () => {
+  const S = load();
+  // 'CA$282.00' and '282' are the same amount, so this is NOT a reported change
+  // -- but the cell is still rewritten, because the point is for the master to
+  // match the source exactly.
+  const master = rowsFrom(S, MASTER_HEADERS, [
+    ['777011', 'A', 'B', '282', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '']
+  ]);
+  const source = rowsFrom(S, SOURCE_HEADERS, [
+    ['777011', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG']
+  ]);
+  const plan = S.computeIngestPlan_(source, master, S.CONFIG_());
+
+  assert.strictEqual(plan.unchanged, 1, 'the amount did not change');
+  assert.strictEqual(plan.toUpdate.length, 0);
+  assert.strictEqual(plan.priceStamps.length, 1, 'the cell is still refreshed');
+  assert.strictEqual(plan.priceStamps[0].values['SLBUS'], 'CA$282.00');
+});
+
+test('an identical price cell is not rewritten', () => {
+  const S = load();
+  // Writing a value that is already there burns quota and changes nothing.
+  const master = rowsFrom(S, MASTER_HEADERS, [
+    ['777012', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '']
+  ]);
+  const source = rowsFrom(S, SOURCE_HEADERS, [
+    ['777012', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG']
+  ]);
+  const plan = S.computeIngestPlan_(source, master, S.CONFIG_());
+  assert.deepStrictEqual(plan.priceStamps, []);
+});
+
+test('a price zeroed by the registrar is stamped through', () => {
+  const S = load();
+  // A student who opted out. Without the stamp the old fee would sit in the
+  // master and keep them active for the rest of the year.
+  const master = rowsFrom(S, MASTER_HEADERS, [
+    ['777013', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '']
+  ]);
+  const source = rowsFrom(S, SOURCE_HEADERS, [
+    ['777013', 'A', 'B', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG']
+  ]);
+  const plan = S.computeIngestPlan_(source, master, S.CONFIG_());
+  assert.strictEqual(plan.priceStamps[0].values['SLBUS'], 'CA$0.00');
+});
+
+test('the counter-maintained Optin Fee is never stamped by the registrar', () => {
+  const S = load();
+  // 'Optin Fee' exists only in the master and records a payment taken in
+  // person. A registrar file has never heard of it; stamping it would wipe the
+  // counter's record and take a student who paid off the bus.
+  const cfg = S.CONFIG_();
+  assert.ok(!cfg.REGISTRAR_PRICE_COLUMNS.includes(cfg.COL_OPTIN_FEE));
+
+  const master = rowsFrom(S, MASTER_HEADERS, [
+    ['777014', 'A', 'B', 'CA$0.00', 'CA$0.00', 'P', 'TBAY', 'UG', 'Opt-in', ' CA$ 282.00 ', '', '39070']
+  ]);
+  const source = rowsFrom(S, SOURCE_HEADERS, [
+    ['777014', 'A', 'B', 'CA$0.00', 'CA$0.00', 'P', 'TBAY', 'UG']
+  ]);
+  const plan = S.computeIngestPlan_(source, master, cfg);
+  assert.deepStrictEqual(plan.priceStamps, [], 'the opt-in fee must survive the ingest untouched');
+});
+
+test('a new student needs no stamp — the price arrives with the row', () => {
+  const S = load();
+  const source = rowsFrom(S, SOURCE_HEADERS, [
+    ['777015', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG']
+  ]);
+  const plan = S.computeIngestPlan_(source, [], S.CONFIG_());
+  assert.strictEqual(plan.toAdd.length, 1);
+  assert.deepStrictEqual(plan.priceStamps, []);
+});
+
+test('applying a plan to the master is blocked before cutover', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['applyIngestPlan_']));
+  const cfg = S.CONFIG_();
+  // The write path exists so the cutover is a reviewed switch flip rather than
+  // a scramble, but the interlock makes it unreachable until Phase 5.
+  assert.throws(
+    () => S.applyIngestPlan_(
+      { toAdd: [], toUpdate: [], priceStamps: [{ _row: 2, values: { SLBUS: 'CA$316.00' } }] },
+      cfg,
+      fakeSheet(cfg.MASTER_SHEET_NAME, [MASTER_HEADERS])
+    ),
+    /BLOCKED/
+  );
+});
+
 test('describeIngestPlan_ summarises counts', () => {
   const S = load();
-  const text = S.describeIngestPlan_({ toAdd: [1, 2], toUpdate: [3], unchanged: 4, blank: 1, errors: [] });
+  const text = S.describeIngestPlan_({
+    toAdd: [1, 2], toUpdate: [3], priceStamps: [5, 6, 7], unchanged: 4, blank: 1, errors: []
+  });
   assert.match(text, /add 2/);
   assert.match(text, /update 1/);
+  assert.match(text, /price stamps 3/);
   assert.match(text, /unchanged 4/);
 });

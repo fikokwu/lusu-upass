@@ -64,6 +64,17 @@ var CONFIG_DEFAULTS_ = {
     { source: 'Stu Current Acad Levels', master: 'Level'      }   // UG / GR
   ],
 
+  // Fee columns the REGISTRAR owns. These are refreshed from the weekly tab on
+  // every ingest, not only when the amount changes: the master's cells are a
+  // mirror of Colleague rather than something anyone authors by hand, so a
+  // stale or hand-edited price cannot survive a run.
+  //
+  // 'Optin Fee' is deliberately absent. It records an opt-in taken at the LUSU
+  // counter, exists only in the master, and a registrar file has never heard of
+  // it -- stamping it from the source would wipe the counter's record of a
+  // student who paid in person and take them off the bus.
+  REGISTRAR_PRICE_COLUMNS: ['SLBUS', 'SLBUO'],
+
   // --- Badge feed (card office) -> master ---------------------------------
   // The feed arrives via Phase 2 (SFTP landing -> GCS -> Cloud Run parser).
   // These header names are provisional and MUST be confirmed against a real
@@ -109,6 +120,14 @@ var CONFIG_DEFAULTS_ = {
   // card is registered under both. Output is 2x the active-badge count.
   FACILITY_CODES: ['2922', '1943'],
   EXPORT_FILENAME: 'LakeheadTransitCards.txt',   // remote name is FIXED
+
+  // UNVERIFIED. The token format is confirmed against real pimid values, but
+  // these three are inferred from a file nobody has diffed yet. Settle them
+  // with compareWithLegacyExport_() against a real legacy output before
+  // cutover rather than assuming.
+  EXPORT_LINE_ENDING: 'lf',                      // 'lf' | 'crlf'
+  EXPORT_TRAILING_NEWLINE: true,
+  EXPORT_SORT: true,                             // sorted output makes diffs meaningful
   BACKUP_FILE_PREFIX: 'LakeheadTransitCards',    // Drive backups are versioned
   BACKUP_FOLDER_ID: '',
   BACKUP_KEEP: 30,

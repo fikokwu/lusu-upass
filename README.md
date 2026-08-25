@@ -31,14 +31,17 @@ src/
   Ingest.gs       registrar weekly tabs -> master (plans only, pre-cutover)
   DataQuality.gs  read-only scan for drift that would silently exclude someone
   Activation.gs   badge matching + the activation engine
+  Export.gs       token builder, circuit breaker, legacy-diff gate
 test/
   util.test.js        currency/ID parsing against real production values
   sheets.test.js      interlock + column binding against the real header row
   ingest.test.js      the four legacy ingest defects, each as a case
   dataquality.test.js drift drawn from the production sheet, not invented
   activation.test.js  the rule, row collisions, transitions, orphan guard
+  export.test.js      tokens, the Phase 5 diff gate, the circuit breaker
 infra/
   sftp-landing/   inbound SFTP VM + landing bucket + parser trigger (Terraform)
+  pim-upload/     Cloud Run service that hands the file to Transit over SFTP
 ```
 
 ## Two bugs the helpers exist to prevent
@@ -164,6 +167,40 @@ Azure Blob Storage has native SFTP, which is very likely how the legacy
 pipeline did this. There is no equivalent to migrate onto; the VM is the cost of
 finishing the Azure decommission.
 
+## The registrar owns the price
+
+Fee columns named in `REGISTRAR_PRICE_COLUMNS` (`SLBUS`, `SLBUO`) are stamped
+back from the weekly tab on **every** ingest, not only when the amount changes.
+The master's price cells are a mirror of Colleague; a stale figure from last
+year, or a number typed at the counter to make somebody active, is overwritten
+rather than preserved. Cells already byte-identical are skipped, so this costs
+no quota when nothing moved.
+
+`Optin Fee` is deliberately **not** in that list. It records an opt-in taken at
+the LUSU counter, exists only in the master, and a registrar file has never
+heard of it — stamping it would wipe the record of a student who paid in person
+and take them off the bus.
+
+## Nothing sends by accident
+
+`buildExport()` reads the `Badges` tab rather than recomputing, so the file and
+the activation log always describe the same run, and it sends nothing itself.
+Three things stand between a bad run and Transit:
+
+- **The circuit breaker.** Blocks a drop over `CIRCUIT_BREAKER_DROP_PCT`, never
+  blocks growth. At the annual rollover it *will* block, which is the point —
+  `approveBlockedExport(count)` makes a human type the exact number they are
+  approving, and the approval is single-use.
+- **An empty file is never approvable.** A large drop at rollover is genuine; an
+  empty allowlist containing nobody is not, so no approval unlocks it.
+- **`compareWithLegacyExport_()`** makes the Phase 5 gate mechanical. It reports
+  the set difference separately from ordering and line endings, so "same
+  students, different order" is distinguishable from "we are about to deactivate
+  eighty people".
+
+The export's line ending, trailing newline and sort order are **inferred, not
+observed**. Diff a real legacy file before `DRY_RUN` comes off.
+
 ## Facility codes
 
 Every badge is emitted **once per facility code** (`2922` and `1943`), so the
@@ -193,7 +230,8 @@ fails fast and by name when one is missing.
       (`infra/sftp-landing/`); the Cloud Run parser is next
 - [x] Phase 3 — badge matching + activation engine (state in our `Badges` tab;
       writing it through to the master is part of the Phase 5 cutover)
-- [ ] Phase 4 — `pim-upload` on Cloud Run + hardened export builder
+- [x] Phase 4 — export builder, circuit breaker and `pim-upload` (running in
+      `DRY_RUN` until the legacy diff is clean)
 - [ ] Phase 5 — cutover, then Azure decommission
 - [ ] Phase 6 — staff web app
 - [ ] Phase 7 — student lookup

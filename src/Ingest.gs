@@ -58,11 +58,11 @@ function looksLikeCsvColumn_(matrix) {
  *
  * @param sourceRows rows from the registrar tab, keyed by normalised header
  * @param masterRows rows from the master, keyed by normalised header
- * @returns {{toAdd, toUpdate, blank, unchanged, errors}}
+ * @returns {{toAdd, toUpdate, priceStamps, blank, unchanged, errors}}
  */
 function computeIngestPlan_(sourceRows, masterRows, cfg) {
   var pairs = cfg.SOURCE_COLUMN_MAP;
-  var plan = { toAdd: [], toUpdate: [], blank: 0, unchanged: 0, errors: [] };
+  var plan = { toAdd: [], toUpdate: [], priceStamps: [], blank: 0, unchanged: 0, errors: [] };
 
   // Index the master by canonical student ID.
   var byId = {};
@@ -115,6 +115,27 @@ function computeIngestPlan_(sourceRows, masterRows, cfg) {
     } else {
       plan.unchanged++;
     }
+
+    // The registrar owns the fee columns, so they are stamped back on EVERY
+    // run rather than only when the amount changes. The master's price cells
+    // are a mirror of Colleague; anything else in them -- a stale figure from
+    // last year, a number somebody typed at the counter to make a student
+    // active -- is overwritten rather than preserved.
+    //
+    // Compared as RAW TEXT here, unlike `changes` above, precisely because the
+    // point is to make the cell match the source exactly. Cells already
+    // byte-identical are skipped: rewriting a value that is already there
+    // burns quota and changes nothing.
+    var stamp = {};
+    (cfg.REGISTRAR_PRICE_COLUMNS || []).forEach(function (c) {
+      if (!record.hasOwnProperty(c)) return;   // not mapped from this source
+      var prev = field_(existing, c);
+      prev = prev == null ? '' : String(prev).trim();
+      if (prev !== record[c]) stamp[c] = record[c];
+    });
+    if (Object.keys(stamp).length) {
+      plan.priceStamps.push({ _studentId: id, _row: existing._row, values: stamp });
+    }
   });
 
   return plan;
@@ -124,6 +145,7 @@ function computeIngestPlan_(sourceRows, masterRows, cfg) {
 function describeIngestPlan_(plan) {
   return 'add ' + plan.toAdd.length +
     ', update ' + plan.toUpdate.length +
+    ', price stamps ' + (plan.priceStamps || []).length +
     ', unchanged ' + plan.unchanged +
     ', blank IDs ' + plan.blank +
     (plan.errors.length ? ', errors ' + plan.errors.length : '');
@@ -185,6 +207,92 @@ function readSourceTab_(sheet, cfg) {
 }
 
 /**
+ * Write one column's worth of scattered edits with a single read and a single
+ * write.
+ *
+ * Apps Script charges per API call, not per cell. A plan touching 10,000 rows
+ * applied with setValue() per cell would not finish inside the six-minute
+ * execution limit, and a run that dies half-way through leaves the master in a
+ * state nobody planned.
+ */
+function writeColumn_(sheet, colIdx, edits) {
+  if (!edits.length) return 0;
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+  var range = sheet.getRange(2, colIdx, lastRow - 1, 1);
+  var values = range.getValues();
+  var n = 0;
+  edits.forEach(function (e) {
+    var i = e.row - 2;
+    if (i < 0 || i >= values.length) return;   // row moved since the plan was computed
+    values[i][0] = e.value;
+    n++;
+  });
+  range.setValues(values);
+  return n;
+}
+
+/**
+ * Apply a plan to the master.
+ *
+ * BLOCKED UNTIL PHASE 5. assertWritable_ throws while MASTER_WRITE_ENABLED is
+ * false, so this whole function is unreachable in production and the legacy
+ * script keeps doing the real ingest. It exists now so the cutover is a
+ * reviewed switch flip rather than a scramble to write the write path.
+ *
+ * Order matters: existing rows are edited before new ones are appended, because
+ * every edit addresses a row by number and appending first would shift nothing
+ * but would make a partial failure much harder to reason about.
+ *
+ * NOTE: never yet run against a live sheet — see README.
+ */
+function applyIngestPlan_(plan, cfg, sheet) {
+  assertWritable_(cfg.MASTER_SHEET_NAME);
+
+  var map = getColumnMap_(sheet, [cfg.COL_STUDENT_ID]);
+  var written = { added: 0, updated: 0, stamped: 0 };
+
+  // 1. Real field changes, batched one write per column.
+  var byColumn = {};
+  plan.toUpdate.forEach(function (u) {
+    u.changes.forEach(function (ch) {
+      (byColumn[ch.column] = byColumn[ch.column] || []).push({ row: u._row, value: ch.to });
+    });
+  });
+
+  // 2. Price stamps. Merged into the same per-column batch so a column that is
+  //    both changed and stamped is still written exactly once.
+  plan.priceStamps.forEach(function (st) {
+    Object.keys(st.values).forEach(function (c) {
+      (byColumn[c] = byColumn[c] || []).push({ row: st._row, value: st.values[c] });
+      written.stamped++;
+    });
+  });
+
+  Object.keys(byColumn).forEach(function (c) {
+    written.updated += writeColumn_(sheet, col_(map, c), byColumn[c]);
+  });
+
+  // 3. New students, appended in one call.
+  if (plan.toAdd.length) {
+    var width = sheet.getLastColumn();
+    var matrix = plan.toAdd.map(function (rec) {
+      var row = new Array(width).fill('');
+      Object.keys(rec).forEach(function (k) {
+        if (k.charAt(0) === '_') return;
+        var idx = map[normalize_(k)];
+        if (idx) row[idx - 1] = rec[k];
+      });
+      return row;
+    });
+    sheet.getRange(sheet.getLastRow() + 1, 1, matrix.length, width).setValues(matrix);
+    written.added = matrix.length;
+  }
+
+  return written;
+}
+
+/**
  * Dry-run the ingest and write the plan to a preview tab.
  * Reads the master; never writes to it.
  */
@@ -196,7 +304,7 @@ function runIngestPreview() {
 
     var now = new Date();
     var records = [];
-    var totals = { add: 0, update: 0, unchanged: 0, blank: 0, errors: 0 };
+    var totals = { add: 0, update: 0, priceStamps: 0, unchanged: 0, blank: 0, errors: 0 };
 
     listSourceTabs_().forEach(function (sheet) {
       var tab = sheet.getName();
@@ -206,6 +314,7 @@ function runIngestPreview() {
 
         totals.add += plan.toAdd.length;
         totals.update += plan.toUpdate.length;
+        totals.priceStamps += plan.priceStamps.length;
         totals.unchanged += plan.unchanged;
         totals.blank += plan.blank;
 
@@ -237,6 +346,7 @@ function runIngestPreview() {
 
     var summary = 'Ingest preview (DRY RUN — master untouched): ' +
       'add ' + totals.add + ', update ' + totals.update +
+      ', price stamps ' + totals.priceStamps +
       ', unchanged ' + totals.unchanged + ', blank IDs ' + totals.blank +
       ', errors ' + totals.errors;
     console.log(summary);
