@@ -20,20 +20,44 @@ const EXPOSE = [
   'CONFIG_', 'resetConfigCache_', 'requireConfig_',
   'assertWritable_', 'getColumnMap_', 'col_', 'readObjects_', 'field_', 'describeSetup_',
   'setMasterWrite: function (v) { MASTER_WRITE_ENABLED = v; }',
-  'getMasterWrite: function () { return MASTER_WRITE_ENABLED; }'
+  'getMasterWrite: function () { return MASTER_WRITE_ENABLED; }',
+  'setWriteTarget: function (v) { WRITE_TARGET_SPREADSHEET_ID = v; }',
+  'getWriteTarget: function () { return WRITE_TARGET_SPREADSHEET_ID; }'
 ];
 
 const loadScope = (files) => harness.loadScope(files, EXPOSE);
 
-test('MASTER_WRITE_ENABLED ships as false', () => {
+/** Load with a given MASTER_SPREADSHEET_ID in Script Properties. */
+const loadWithMasterId = (id) => harness.loadScope(FILES, EXPOSE,
+  Object.assign(harness.defaultStubs(), {
+    PropertiesService: {
+      getScriptProperties: () => ({ getProperties: () => ({ MASTER_SPREADSHEET_ID: id }) })
+    }
+  }));
+
+test('committed source cannot write to the master', () => {
   const S = loadScope(FILES);
-  assert.strictEqual(S.getMasterWrite(), false,
-    'the interlock must be off in committed source; flipping it is a reviewed code change');
+  // The guarantee, tested as behaviour rather than as a constant's value:
+  // whatever MASTER_WRITE_ENABLED says, the committed source must not be able
+  // to write to a master spreadsheet it has not explicitly named.
+  assert.throws(() => S.assertWritable_('UPass_Master_list'), /BLOCKED/);
 });
 
-test('assertWritable_ blocks writes to the master before cutover', () => {
+test('the write flag and its target must be set together', () => {
   const S = loadScope(FILES);
-  assert.throws(() => S.assertWritable_('UPass_Master_list'), /BLOCKED/);
+  // Enabling writes without naming a spreadsheet is the dangerous half-state:
+  // it would inherit permission from whatever MASTER_SPREADSHEET_ID happened
+  // to point at, which is a Script Property anyone can repoint.
+  if (S.getMasterWrite()) {
+    assert.throws(() => S.assertWritable_('UPass_Master_list'), /BLOCKED/,
+      'writes are enabled, so WRITE_TARGET_SPREADSHEET_ID must name the authorised sheet');
+  }
+});
+
+test('assertWritable_ blocks writes to the master when the interlock is off', () => {
+  const S = loadScope(FILES);
+  S.setMasterWrite(false);
+  assert.throws(() => S.assertWritable_('UPass_Master_list'), /before cutover/);
 });
 
 test('assertWritable_ blocks the master under any header spelling', () => {
@@ -51,10 +75,39 @@ test('assertWritable_ allows our own tabs', () => {
   }
 });
 
-test('assertWritable_ permits the master once the interlock is flipped', () => {
-  const S = loadScope(FILES);
+test('enabling writes without naming a target is refused, and says what to paste', () => {
+  const S = loadWithMasterId('COPY_SHEET_ID');
   S.setMasterWrite(true);
+  S.setWriteTarget('');
+  assert.throws(() => S.assertWritable_('UPass_Master_list'),
+    /WRITE_TARGET_SPREADSHEET_ID is empty[\s\S]*COPY_SHEET_ID/);
+});
+
+test('repointing at another spreadsheet does not inherit write permission', () => {
+  // THE case this guard exists for. Writes were authorised for a copy; someone
+  // later edits the MASTER_SPREADSHEET_ID Script Property to the live sheet.
+  // Without this the interlock would already be open on production.
+  const S = loadWithMasterId('LIVE_UPASS_LIST');
+  S.setMasterWrite(true);
+  S.setWriteTarget('COPY_SHEET_ID');
+  assert.throws(() => S.assertWritable_('UPass_Master_list'),
+    /authorised for spreadsheet "COPY_SHEET_ID"[\s\S]*currently "LIVE_UPASS_LIST"/);
+});
+
+test('assertWritable_ permits the master when the target matches', () => {
+  const S = loadWithMasterId('COPY_SHEET_ID');
+  S.setMasterWrite(true);
+  S.setWriteTarget('COPY_SHEET_ID');
   assert.doesNotThrow(() => S.assertWritable_('UPass_Master_list'));
+});
+
+test('our own tabs stay writable regardless of the target lock', () => {
+  const S = loadWithMasterId('LIVE_UPASS_LIST');
+  S.setMasterWrite(true);
+  S.setWriteTarget('COPY_SHEET_ID');   // mismatched on purpose
+  for (const name of ['Badges', 'BadgeFeed', 'InboxFiles', 'ActivationLog']) {
+    assert.doesNotThrow(() => S.assertWritable_(name), `${name} should stay writable`);
+  }
 });
 
 test('getColumnMap_ binds the real production headers', () => {

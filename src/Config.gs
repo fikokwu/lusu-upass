@@ -21,9 +21,31 @@
  * could be toggled from a settings pane with no trace.
  *
  * Flip to true ONLY at Phase 5 cutover, after the export has produced output
- * byte-identical to the legacy script for a full week.
+ * byte-identical to the legacy script for a full week -- OR, before cutover,
+ * to exercise the write paths against a COPY of the master. That second case is
+ * why WRITE_TARGET_SPREADSHEET_ID exists.
  */
-var MASTER_WRITE_ENABLED = false;
+var MASTER_WRITE_ENABLED = true;
+
+/**
+ * WHICH spreadsheet MASTER_WRITE_ENABLED authorises writes to.
+ *
+ * Without this the interlock has a hole. MASTER_WRITE_ENABLED is a source
+ * constant precisely so that enabling writes requires a reviewed, git-recorded
+ * change -- but MASTER_SPREADSHEET_ID is a Script Property, editable from a
+ * settings pane with no trace. Enabling writes "because we are pointed at a
+ * copy" would mean the only thing standing between this code and the live
+ * spreadsheet is a property anyone can repoint.
+ *
+ * So writes to the master sheet are allowed only when the configured
+ * MASTER_SPREADSHEET_ID matches this value. Repointing at production
+ * re-blocks automatically, and moving the authorisation requires editing
+ * source again.
+ *
+ * Empty means no spreadsheet is authorised, and assertWritable_ will name the
+ * currently configured ID so it can be pasted here deliberately.
+ */
+var WRITE_TARGET_SPREADSHEET_ID = '';
 
 /** Defaults. Any key here can be overridden by a Script Property of the same name. */
 var CONFIG_DEFAULTS_ = {
@@ -121,6 +143,15 @@ var CONFIG_DEFAULTS_ = {
   // source file must never be enough to condemn a roster, which is why this is
   // a streak rather than a single observation.
   STALE_ROW_INGESTS: 3,
+
+  // How many of the most recent weekly tabs count as "current" when deciding
+  // whether the registrar still sends a student. Judged against the LAST tabs
+  // in workbook order, not against every tab ever: a workbook holding a year of
+  // weekly tabs contains everyone who was ever enrolled, so a union across all
+  // of them can never identify a graduate. The tabs actually used are named in
+  // the run summary, because "most recent by position" is an assumption about
+  // how the registrar appends and needs to be verifiable at a glance.
+  INGEST_CURRENT_TABS: 1,
 
   // --- Master list columns (bound by NAME, never by index) ----------------
   COL_STUDENT_ID: 'Student ID',

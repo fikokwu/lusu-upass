@@ -43,13 +43,37 @@ function getMasterSheet_() {
  * cannot affect what PIM receives.
  */
 function assertWritable_(sheetName) {
-  if (MASTER_WRITE_ENABLED) return;
-  var master = CONFIG_().MASTER_SHEET_NAME;
-  if (normalize_(sheetName) === normalize_(master)) {
+  var cfg = CONFIG_();
+  if (normalize_(sheetName) !== normalize_(cfg.MASTER_SHEET_NAME)) return;  // our own tabs
+
+  if (!MASTER_WRITE_ENABLED) {
     throw new Error(
       'BLOCKED: refusing to write to "' + sheetName + '" before cutover. ' +
       'The legacy script is still live and this sheet decides who can board a bus. ' +
       'Set MASTER_WRITE_ENABLED = true in Config.gs only when Phase 5 is approved.'
+    );
+  }
+
+  // Writes are enabled, but only for the spreadsheet source says so. Repointing
+  // MASTER_SPREADSHEET_ID at production must not silently inherit permission
+  // granted for a copy.
+  if (!WRITE_TARGET_SPREADSHEET_ID) {
+    throw new Error(
+      'BLOCKED: MASTER_WRITE_ENABLED is true but WRITE_TARGET_SPREADSHEET_ID is empty, ' +
+      'so no spreadsheet is authorised for writes. The currently configured ' +
+      'MASTER_SPREADSHEET_ID is "' + cfg.MASTER_SPREADSHEET_ID + '" — paste that into ' +
+      'WRITE_TARGET_SPREADSHEET_ID in Config.gs and push, but ONLY if it is the copy ' +
+      'rather than the live U-Pass List.'
+    );
+  }
+
+  if (cfg.MASTER_SPREADSHEET_ID !== WRITE_TARGET_SPREADSHEET_ID) {
+    throw new Error(
+      'BLOCKED: writes are authorised for spreadsheet "' + WRITE_TARGET_SPREADSHEET_ID +
+      '" but MASTER_SPREADSHEET_ID is currently "' + cfg.MASTER_SPREADSHEET_ID + '". ' +
+      'The target was changed without the write authorisation being moved with it. ' +
+      'If this is deliberate, change WRITE_TARGET_SPREADSHEET_ID in Config.gs — a ' +
+      'reviewed source change — rather than relying on a Script Property.'
     );
   }
 }

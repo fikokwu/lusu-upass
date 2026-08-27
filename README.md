@@ -5,12 +5,23 @@ Replaces the frozen legacy Apps Script, which stays live until cutover.
 
 ## The one rule
 
-**`MASTER_WRITE_ENABLED` is `false` and stays `false` until Phase 5.**
+**This system cannot modify the live `UPass_Master_list`.** Every write path
+calls `assertWritable_()` first, and two source constants have to agree before
+a master write is permitted:
 
-While it is false this system cannot modify `UPass_Master_list`. It reads the
-master freely and writes its own tabs (`Badges`, `ActivationLog`,
-`DataQuality`, …), which the legacy script cannot see and is unaffected by.
-Every write path calls `assertWritable_()` first.
+- `MASTER_WRITE_ENABLED` — writes are on at all.
+- `WRITE_TARGET_SPREADSHEET_ID` — *which* spreadsheet they are on for.
+
+Both live in `Config.gs`, not in Script Properties, so enabling writes is a
+reviewed change recorded in git. The pair matters because
+`MASTER_SPREADSHEET_ID` **is** a Script Property. Enabling writes "because we
+are pointed at a copy" would leave a settings-pane value as the only thing
+between this code and ten thousand riders; instead, repointing at production
+re-blocks automatically and moving the authorisation means editing source
+again.
+
+Writes to our own tabs (`Badges`, `ActivationLog`, `BadgeFeed`, `DataQuality`,
+…) are always allowed. The legacy script cannot see them and is unaffected.
 
 This matters because ~10,000 students board buses on the output of this system,
 and Thunder Bay Transit's PIM pulls the allowlist **six times a day** — 1AM,
@@ -18,8 +29,8 @@ and Thunder Bay Transit's PIM pulls the allowlist **six times a day** — 1AM,
 missing from it is deactivated by the next pull. A bug here must not be able to
 take someone off the bus.
 
-Flipping the switch is a source change, reviewed and recorded in git — never a
-Script Property that could be toggled without a trace.
+Pre-cutover, pointing `MASTER_SPREADSHEET_ID` at a **copy** and authorising
+that copy is how the write paths get exercised without risking the live sheet.
 
 ## Layout
 
@@ -252,13 +263,19 @@ riding. `findAbsentFromSource_()` reports master rows that would export but
 that the registrar no longer sends, as `ABSENT_FROM_SOURCE` in `IngestPreview`
 — **run the preview and read that count; it is what answers the question.**
 
-It is report-only and deliberately a single observation, not a verdict. One
-truncated source file would otherwise condemn the whole roster, and absence is
-judged against the **union of every weekly tab**, because a student in last
-week's tab but not this week's has not graduated. Acting on it automatically
-needs a streak (`STALE_ROW_INGESTS`) and a reason code of its own, distinct
-from `NO_QUALIFYING_FEE`: "you graduated" and "you did not pay" send a student
-to different places.
+Absence is judged against the **most recent tab(s) only** — `INGEST_CURRENT_TABS`,
+default 1 — and the tabs actually used are named in the run summary, because
+"most recent by workbook position" is an assumption about how the registrar
+appends and needs to be verifiable at a glance. A union across every tab cannot
+identify a graduate at all: a workbook holding a year of weekly tabs contains
+everyone who was ever enrolled, so anyone who left still appears somewhere.
+Only tabs that actually yielded student IDs can testify, so a tab that failed
+to parse never makes the roster look departed.
+
+It stays report-only. Acting on it automatically needs a streak
+(`STALE_ROW_INGESTS`) and a reason code of its own, distinct from
+`NO_QUALIFYING_FEE`: "you graduated" and "you did not pay" send a student to
+different places.
 
 ## Scheduling
 

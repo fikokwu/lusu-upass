@@ -372,10 +372,12 @@ function runIngestPreview() {
     var totals = { add: 0, update: 0, priceStamps: 0, unchanged: 0, blank: 0,
                    absentFromSource: 0, errors: 0 };
 
-    // Every student ID the registrar sent, across ALL weekly tabs. Absence is
-    // judged against the union: a student in last week's tab but not this
-    // week's has not graduated, and evaluating per tab would say they had.
-    var seenAnywhere = {};
+    // Student IDs per tab, in workbook order. Absence is judged against the
+    // most recent tab(s) only — see INGEST_CURRENT_TABS. A union across every
+    // tab cannot identify a graduate at all: a workbook holding a year of
+    // weekly tabs contains everyone who was ever enrolled, so anyone who left
+    // still appears somewhere and is never flagged.
+    var tabsWithIds = [];
     var masterById = {};
     masterRows.forEach(function (m) {
       var id = normalizeStudentId_(field_(m, cfg.COL_STUDENT_ID));
@@ -392,10 +394,16 @@ function runIngestPreview() {
         var idPair = cfg.SOURCE_COLUMN_MAP.filter(function (p) {
           return p.master === cfg.COL_STUDENT_ID;
         })[0];
+        var tabIds = {};
+        var idCount = 0;
         sourceRows.forEach(function (sr) {
           var sid = normalizeStudentId_(field_(sr, idPair.source));
-          if (sid) seenAnywhere[sid] = true;
+          if (sid && !tabIds[sid]) { tabIds[sid] = true; idCount++; }
         });
+        // Only tabs that actually yielded students can testify to absence. A
+        // tab that parsed but produced no IDs would otherwise make the whole
+        // roster look like it had left.
+        if (idCount) tabsWithIds.push({ name: tab, ids: tabIds, count: idCount });
 
         totals.add += plan.toAdd.length;
         totals.update += plan.toUpdate.length;
@@ -427,22 +435,30 @@ function runIngestPreview() {
       }
     });
 
-    // Judged once, against every tab, and only when at least one tab parsed --
-    // otherwise a workbook that failed to read would report the whole roster
-    // as having graduated.
-    var absent = (!sourceTabs.length || totals.errors === sourceTabs.length)
-      ? []
-      : findAbsentFromSource_(seenAnywhere, masterById, cfg);
+    // The most recent tab(s) that actually carried students. Never judged when
+    // none parsed: a workbook that failed to read would otherwise report the
+    // entire roster as having graduated.
+    var wanted = Math.max(1, cfg.INGEST_CURRENT_TABS || 1);
+    var current = tabsWithIds.slice(-wanted);
+    var currentNames = current.map(function (t) { return t.name; });
+
+    var currentIds = {};
+    current.forEach(function (t) {
+      Object.keys(t.ids).forEach(function (id) { currentIds[id] = true; });
+    });
+
+    var absent = current.length ? findAbsentFromSource_(currentIds, masterById, cfg) : [];
     totals.absentFromSource = absent.length;
+    totals.currentTabs = currentNames;
 
     absent.forEach(function (a) {
       records.push({
-        Timestamp: now, Tab: '(all tabs)', Action: 'ABSENT_FROM_SOURCE',
+        Timestamp: now, Tab: currentNames.join(' + ') || '(none)', Action: 'ABSENT_FROM_SOURCE',
         StudentID: a.studentId,
         Detail: 'row ' + a._row + ': active (' + a.fees + ', badge ' + a.badgeId +
-          ', campus ' + a.campus + ') but the registrar no longer sends this student. ' +
-          'Likely graduated or withdrawn — no ingest can clear a fee for a row the ' +
-          'source does not contain.'
+          ', campus ' + a.campus + ') but absent from the current registrar tab(s) ' +
+          currentNames.join(' + ') + '. Likely graduated or withdrawn — no ingest can ' +
+          'clear a fee for a row the source does not contain.'
       });
     });
 
@@ -452,8 +468,11 @@ function runIngestPreview() {
       'add ' + totals.add + ', update ' + totals.update +
       ', price stamps ' + totals.priceStamps +
       ', unchanged ' + totals.unchanged + ', blank IDs ' + totals.blank +
-      ', active but absent from source ' + totals.absentFromSource +
-      ', errors ' + totals.errors;
+      ', errors ' + totals.errors +
+      '\n  current tab(s) for the absence check: ' +
+      (currentNames.length ? currentNames.join(', ') : '(none — not judged)') +
+      ' of ' + tabsWithIds.length + ' that carried students' +
+      '\n  active but absent from those tab(s): ' + totals.absentFromSource;
     console.log(summary);
     return { totals: totals, summary: summary };
   });
