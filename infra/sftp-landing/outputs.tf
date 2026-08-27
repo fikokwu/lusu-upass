@@ -9,7 +9,7 @@ output "landing_bucket" {
 }
 
 output "uploads_topic" {
-  description = "Pub/Sub topic the Cloud Run parser subscribes to."
+  description = "Pub/Sub topic uploads are announced on. Nothing subscribes today — the card office feed arrives by email instead; see src/Inbox.gs."
   value       = google_pubsub_topic.uploads.id
 }
 

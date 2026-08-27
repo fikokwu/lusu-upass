@@ -1,11 +1,21 @@
 # Inbound SFTP landing zone
 
-Where the registrar and the card office drop files. Uploads land in a GCS
-bucket, which publishes to Pub/Sub, which wakes the Cloud Run parser.
+Where the **registrar** drops files. Uploads land in a GCS bucket, which
+publishes to Pub/Sub.
 
 ```
-registrar ──sftp──▶ VM (chroot + gcsfuse) ──▶ gs://<bucket>/<user>/ ──▶ Pub/Sub ──▶ parser
+registrar ──sftp──▶ VM (chroot + gcsfuse) ──▶ gs://<bucket>/<user>/ ──▶ Pub/Sub
 ```
+
+**The card office does not use this leg.** It sends its badge CSV by email, and
+`src/Inbox.gs` reads it directly from Gmail on a trigger — which is why the
+Cloud Run parser this topic was built to wake does not exist. The topic and
+notification are still created, and nothing subscribes to them today. Leave
+them: the registrar leg will need a parser when its ingest moves off the
+weekly-tab workbook, and that is what they are for.
+
+If the registrar ever moves to email as well, this whole directory can be
+destroyed and the ~CAD $10/month with it.
 
 ## Why there is a VM here at all
 
@@ -20,8 +30,8 @@ too high, the honest alternatives are a managed third party (Couchdrop,
 Files.com — student data transits a vendor, so it needs a privacy review) or
 keeping just this one endpoint on Azure.
 
-The outbound leg has no such problem: we connect *out* to Transit, so
-`pim-upload` is a Cloud Run job with an SFTP client and no server to run.
+The outbound leg is not our problem at all: the existing Azure job still sends
+the allowlist to Transit and this project does not touch it.
 
 ## What the VM can and cannot do
 
@@ -36,8 +46,8 @@ compromise exposes uploads and stops there.
 - `ForceCommand internal-sftp` — the SFTP server runs in-process, so the jail
   contains no shell, no libraries and nothing to execute. Forwarding, tunnels
   and PTYs are all off.
-- `--only-dir <user>` on the mount means the registrar cannot read the card
-  office's uploads, though both land in one bucket.
+- `--only-dir <user>` on the mount means one uploader cannot read another's,
+  though they land in one bucket.
 - Port 22 is reachable only from `allowed_source_ranges`. The config **rejects
   `0.0.0.0/0`** — if a connection fails, get the real egress range from TSC
   rather than widening this.

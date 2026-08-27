@@ -218,8 +218,8 @@ function lastSentExportCount_() {
  *
  * Reads the Badges tab written by runActivation() rather than recomputing, so
  * the file and the activation log always describe the same run. Writes only
- * ExportHistory. Sends nothing — handing the file to Transit is the Cloud Run
- * job in infra/pim-upload, and it only ever receives what this returns.
+ * ExportHistory. Sends nothing — handing the file to Transit is the existing
+ * Azure job's business, and it only ever receives what this returns.
  */
 function buildExport() {
   var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);

@@ -314,6 +314,49 @@ function assertOrphanRateAcceptable_(result, cfg) {
   );
 }
 
+/**
+ * Lay the card-office badge feed over the master rows. Pure; does not mutate.
+ *
+ * Before cutover we cannot write UPASSID to the master, so a badge that exists
+ * only in the feed would read as NO_BADGE and the student would never reach
+ * the export. This applies the BadgeFeed shadow in memory instead, exactly as
+ * Badges shadows Active/ActivatedAt.
+ *
+ * The feed wins where it has an entry, because the card office is the
+ * authority on which credential a student is physically carrying and the
+ * master's value may be a stale one from the legacy pipeline. Students absent
+ * from the feed keep whatever the master holds — the overlay only ever adds
+ * information, so a partial feed cannot blank anybody's badge.
+ *
+ * At Phase 5 this becomes a real write to the master and the shadow retires.
+ */
+function applyBadgeFeedOverlay_(masterRows, feedByStudent, cfg) {
+  var badgeKey = normalize_(cfg.COL_BADGE_ID);
+  var idKey = normalize_(cfg.COL_STUDENT_ID);
+  var feed = feedByStudent || {};
+  var added = 0, replaced = 0, unchanged = 0;
+
+  var rows = (masterRows || []).map(function (r) {
+    var id = normalizeStudentId_(r[idKey]);
+    if (!id) return r;
+
+    var next = feed[id];
+    if (!next) return r;
+
+    var current = String(r[badgeKey] == null ? '' : r[badgeKey]).trim();
+    if (current === next) { unchanged++; return r; }
+
+    if (current) replaced++; else added++;
+
+    var copy = {};
+    Object.keys(r).forEach(function (k) { copy[k] = r[k]; });
+    copy[badgeKey] = next;
+    return copy;
+  });
+
+  return { rows: rows, added: added, replaced: replaced, unchanged: unchanged };
+}
+
 /** Read our shadow state from the Badges tab. Returns [] on first ever run. */
 function readBadgeState_() {
   var ss = getSpreadsheet_();
@@ -345,7 +388,12 @@ function runActivation() {
       .concat(cfg.QUALIFYING_FEE_COLUMNS);
     var read = readObjects_(master, required);
 
-    var result = computeActivation_(read.rows, cfg);
+    // The card office's badges live in our own BadgeFeed tab until cutover, so
+    // overlay them before deciding anything — otherwise a student whose card
+    // exists only in the feed reads as NO_BADGE and never reaches the export.
+    var overlay = applyBadgeFeedOverlay_(read.rows, readBadgeFeed_(), cfg);
+
+    var result = computeActivation_(overlay.rows, cfg);
 
     var previous = readBadgeState_();
     var previousActive = previous.filter(function (p) { return p.active; });
@@ -396,6 +444,8 @@ function runActivation() {
     var tCounts = summariseTransitions_(transitions);
     var summary = 'Activation: ' + result.counts.active + ' active of ' +
       result.counts.rows + ' rows (master untouched).\n' +
+      '  badge feed overlay: ' + overlay.added + ' added, ' + overlay.replaced +
+      ' replaced, ' + overlay.unchanged + ' already matching\n' +
       '  transitions: ' + Object.keys(tCounts).sort().map(function (k) {
         return k + ' ' + tCounts[k];
       }).join(', ') + '\n' +
@@ -408,6 +458,7 @@ function runActivation() {
     return {
       counts: result.counts,
       transitions: tCounts,
+      overlay: { added: overlay.added, replaced: overlay.replaced, unchanged: overlay.unchanged },
       active: result.counts.active,
       summary: summary
     };

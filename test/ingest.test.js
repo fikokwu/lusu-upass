@@ -15,7 +15,7 @@ const { loadScope, fakeSheet, MASTER_HEADERS } = require('./_harness');
 const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Ingest.gs'];
 const EXPOSE = [
   'isIngestableTab_', 'looksLikeCsvColumn_', 'computeIngestPlan_', 'describeIngestPlan_',
-  'assertSourceIsNotMaster_',
+  'assertSourceIsNotMaster_', 'findAbsentFromSource_',
   'readObjects_', 'CONFIG_', 'field_', 'normalize_', 'normalizeStudentId_'
 ];
 const load = () => loadScope(FILES, EXPOSE);
@@ -343,4 +343,75 @@ test('describeIngestPlan_ summarises counts', () => {
   assert.match(text, /update 1/);
   assert.match(text, /price stamps 3/);
   assert.match(text, /unchanged 4/);
+});
+
+// --- students the registrar has stopped sending ---------------------------
+//
+// The planner iterates the SOURCE, so a master row absent from the weekly tab
+// is never visited and its price is never stamped. A graduated student keeps
+// last term's fee, keeps their badge, and stays active indefinitely.
+
+/** [id, first, last, slbus, slbuo, load, campus, level] */
+function sourceRow(over) {
+  const base = ['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG'];
+  const idx = { id: 0, slbus: 3, campus: 6 };
+  Object.keys(over).forEach((k) => { base[idx[k]] = over[k]; });
+  return base;
+}
+/** [id, first, last, slbus, slbuo, status, campus, level, enrol, optin, repl, badge] */
+function masterRow(over) {
+  const base = ['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '39070'];
+  const idx = { id: 0, slbus: 3, campus: 6, optin: 9, badge: 11 };
+  Object.keys(over).forEach((k) => { base[idx[k]] = over[k]; });
+  return base;
+}
+const plan = (S, src, mst) => S.computeIngestPlan_(
+  rowsFrom(S, SOURCE_HEADERS, src), rowsFrom(S, MASTER_HEADERS, mst), S.CONFIG_());
+
+test('a paid, badged student absent from the source is reported, not silently kept', () => {
+  const S = load();
+  const p = plan(S, [sourceRow({ id: '2349' })], [masterRow({ id: '2348' }), masterRow({ id: '2349' })]);
+  assert.strictEqual(p.absentFromSource.length, 1);
+  assert.strictEqual(p.absentFromSource[0].studentId, '2348');
+  assert.match(p.absentFromSource[0].fees, /SLBUS=CA\$282\.00/);
+});
+
+test('a student still in the source is not reported as absent', () => {
+  const S = load();
+  const p = plan(S, [sourceRow({ id: '2348' })], [masterRow({ id: '2348' })]);
+  assert.deepStrictEqual(p.absentFromSource, []);
+});
+
+test('zero-padding does not make a present student look absent', () => {
+  const S = load();
+  // Colleague pads, the master does not. Comparing raw would report every
+  // student as having left.
+  const p = plan(S, [sourceRow({ id: '0002348' })], [masterRow({ id: '2348' })]);
+  assert.deepStrictEqual(p.absentFromSource, []);
+});
+
+test('an absent student who would not export anyway is not reported', () => {
+  const S = load();
+  // Only rows that currently cost somebody a seat are interesting; an absent
+  // student with no badge or no fee is already inactive.
+  const p = plan(S, [], [
+    masterRow({ id: '1', badge: '' }),                 // no badge
+    masterRow({ id: '2', slbus: 'CA$0.00' }),          // no qualifying fee
+    masterRow({ id: '3', campus: 'ORIL' })             // not exported anyway
+  ]);
+  assert.deepStrictEqual(p.absentFromSource, []);
+});
+
+test('an absent opt-in student is reported — Optin Fee is never stamped', () => {
+  const S = load();
+  // Optin Fee is deliberately excluded from REGISTRAR_PRICE_COLUMNS, so it can
+  // never be cleared by an ingest. Nothing else ages it out either.
+  const p = plan(S, [], [masterRow({ id: '2348', slbus: 'CA$0.00', optin: ' CA$ 282.00 ' })]);
+  assert.strictEqual(p.absentFromSource.length, 1);
+});
+
+test('describeIngestPlan_ surfaces the absent count', () => {
+  const S = load();
+  const p = plan(S, [], [masterRow({ id: '2348' })]);
+  assert.match(S.describeIngestPlan_(p), /active but absent from source 1/);
 });

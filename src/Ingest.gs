@@ -62,7 +62,9 @@ function looksLikeCsvColumn_(matrix) {
  */
 function computeIngestPlan_(sourceRows, masterRows, cfg) {
   var pairs = cfg.SOURCE_COLUMN_MAP;
-  var plan = { toAdd: [], toUpdate: [], priceStamps: [], blank: 0, unchanged: 0, errors: [] };
+  var plan = { toAdd: [], toUpdate: [], priceStamps: [], absentFromSource: [],
+               blank: 0, unchanged: 0, errors: [] };
+  var seenFromSource = {};
 
   // Index the master by canonical student ID.
   var byId = {};
@@ -82,6 +84,8 @@ function computeIngestPlan_(sourceRows, masterRows, cfg) {
       var v = field_(s, p.source);
       record[p.master] = v == null ? '' : String(v).trim();
     });
+
+    seenFromSource[id] = true;
 
     var existing = byId[id];
     if (!existing) { plan.toAdd.push(record); return; }
@@ -138,7 +142,67 @@ function computeIngestPlan_(sourceRows, masterRows, cfg) {
     }
   });
 
+  // Absence is only meaningful against everything the registrar sent. When the
+  // caller has several weekly tabs it must union them first and call
+  // findAbsentFromSource_ once -- see runIngestPreview(). Per tab, a student in
+  // last week's tab but not this week's would read as a graduate.
+  plan.absentFromSource = findAbsentFromSource_(seenFromSource, byId, cfg);
+
   return plan;
+}
+
+/**
+ * Master rows that would currently export but that the registrar is no longer
+ * sending. Pure.
+ *
+ * computeIngestPlan_ iterates the SOURCE, so a master row whose student is
+ * absent from the weekly tab is never visited: not updated, and -- because the
+ * price stamp lives inside that loop -- never zeroed either. A graduated
+ * student therefore keeps last term's SLBUS, keeps their UPASSID, keeps
+ * Campus = TBAY, and stays active indefinitely. Nothing else in the system
+ * ages a row out.
+ *
+ * Whether that is actually happening depends on a fact nobody has confirmed:
+ * if the weekly tab is a full roster carrying former students at $0, the price
+ * stamp already handles them and this list will be near-empty. If it holds
+ * only currently-enrolled students, this list is the graduates still riding.
+ * Reporting it is what tells us which.
+ *
+ * REPORT ONLY, and deliberately a single observation rather than a verdict:
+ * one truncated or partial source file would otherwise condemn the entire
+ * roster. Acting on it automatically needs a streak -- see STALE_ROW_INGESTS --
+ * and a reason code of its own, distinct from NO_QUALIFYING_FEE, because "you
+ * graduated" and "you did not pay" send a student to different places.
+ *
+ * @param seenIds  set of canonical student IDs the source did send
+ * @param byId     master rows indexed by canonical student ID
+ */
+function findAbsentFromSource_(seenIds, byId, cfg) {
+  var absent = [];
+
+  Object.keys(byId).forEach(function (id) {
+    if (seenIds[id]) return;
+
+    var m = byId[id];
+    var badge = String(field_(m, cfg.COL_BADGE_ID) == null ? '' : field_(m, cfg.COL_BADGE_ID)).trim();
+    var campus = String(field_(m, cfg.COL_CAMPUS) == null ? '' : field_(m, cfg.COL_CAMPUS)).trim();
+    var paid = (cfg.QUALIFYING_FEE_COLUMNS || []).some(function (c) {
+      return isNonZeroFee_(field_(m, c));
+    });
+
+    // Only rows that currently cost somebody a seat are interesting. An absent
+    // student with no badge or no fee is already inactive.
+    if (!paid || !badge || cfg.EXPORT_CAMPUSES.indexOf(campus) === -1) return;
+
+    absent.push({
+      studentId: id, _row: m._row, badgeId: badge, campus: campus,
+      fees: (cfg.QUALIFYING_FEE_COLUMNS || []).map(function (c) {
+        return c + '=' + String(field_(m, c) == null ? '' : field_(m, c)).trim();
+      }).join(' ')
+    });
+  });
+
+  return absent;
 }
 
 /** Human-readable one-line summary of a plan. */
@@ -148,6 +212,7 @@ function describeIngestPlan_(plan) {
     ', price stamps ' + (plan.priceStamps || []).length +
     ', unchanged ' + plan.unchanged +
     ', blank IDs ' + plan.blank +
+    ', active but absent from source ' + (plan.absentFromSource || []).length +
     (plan.errors.length ? ', errors ' + plan.errors.length : '');
 }
 
@@ -304,13 +369,33 @@ function runIngestPreview() {
 
     var now = new Date();
     var records = [];
-    var totals = { add: 0, update: 0, priceStamps: 0, unchanged: 0, blank: 0, errors: 0 };
+    var totals = { add: 0, update: 0, priceStamps: 0, unchanged: 0, blank: 0,
+                   absentFromSource: 0, errors: 0 };
 
-    listSourceTabs_().forEach(function (sheet) {
+    // Every student ID the registrar sent, across ALL weekly tabs. Absence is
+    // judged against the union: a student in last week's tab but not this
+    // week's has not graduated, and evaluating per tab would say they had.
+    var seenAnywhere = {};
+    var masterById = {};
+    masterRows.forEach(function (m) {
+      var id = normalizeStudentId_(field_(m, cfg.COL_STUDENT_ID));
+      if (id) masterById[id] = m;
+    });
+
+    var sourceTabs = listSourceTabs_();
+    sourceTabs.forEach(function (sheet) {
       var tab = sheet.getName();
       try {
         var sourceRows = readSourceTab_(sheet, cfg);
         var plan = computeIngestPlan_(sourceRows, masterRows, cfg);
+
+        var idPair = cfg.SOURCE_COLUMN_MAP.filter(function (p) {
+          return p.master === cfg.COL_STUDENT_ID;
+        })[0];
+        sourceRows.forEach(function (sr) {
+          var sid = normalizeStudentId_(field_(sr, idPair.source));
+          if (sid) seenAnywhere[sid] = true;
+        });
 
         totals.add += plan.toAdd.length;
         totals.update += plan.toUpdate.length;
@@ -342,12 +427,32 @@ function runIngestPreview() {
       }
     });
 
+    // Judged once, against every tab, and only when at least one tab parsed --
+    // otherwise a workbook that failed to read would report the whole roster
+    // as having graduated.
+    var absent = (!sourceTabs.length || totals.errors === sourceTabs.length)
+      ? []
+      : findAbsentFromSource_(seenAnywhere, masterById, cfg);
+    totals.absentFromSource = absent.length;
+
+    absent.forEach(function (a) {
+      records.push({
+        Timestamp: now, Tab: '(all tabs)', Action: 'ABSENT_FROM_SOURCE',
+        StudentID: a.studentId,
+        Detail: 'row ' + a._row + ': active (' + a.fees + ', badge ' + a.badgeId +
+          ', campus ' + a.campus + ') but the registrar no longer sends this student. ' +
+          'Likely graduated or withdrawn — no ingest can clear a fee for a row the ' +
+          'source does not contain.'
+      });
+    });
+
     replaceRows_('IngestPreview', INGEST_PREVIEW_HEADERS, records);
 
     var summary = 'Ingest preview (DRY RUN — master untouched): ' +
       'add ' + totals.add + ', update ' + totals.update +
       ', price stamps ' + totals.priceStamps +
       ', unchanged ' + totals.unchanged + ', blank IDs ' + totals.blank +
+      ', active but absent from source ' + totals.absentFromSource +
       ', errors ' + totals.errors;
     console.log(summary);
     return { totals: totals, summary: summary };

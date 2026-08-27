@@ -75,14 +75,52 @@ var CONFIG_DEFAULTS_ = {
   // student who paid in person and take them off the bus.
   REGISTRAR_PRICE_COLUMNS: ['SLBUS', 'SLBUO'],
 
-  // --- Badge feed (card office) -> master ---------------------------------
-  // The feed arrives via Phase 2 (SFTP landing -> GCS -> Cloud Run parser).
+  // --- Badge feed (card office) -> our BadgeFeed shadow --------------------
+  // The feed arrives as a daily EMAIL attachment, not over SFTP. The card
+  // office can send the CSV, which removes the Cloud Run parser and the
+  // Pub/Sub leg entirely -- Apps Script reads Gmail natively. The registrar
+  // leg still uses infra/sftp-landing/, so that VM stays.
+  //
   // These header names are provisional and MUST be confirmed against a real
   // file before the matcher is trusted; assertOrphanRateAcceptable_ is the
   // backstop that turns a wrong guess into a loud failure instead of a
   // silently empty match.
   COL_FEED_STUDENT_ID: 'Student ID',
   COL_FEED_BADGE_ID: 'Badge ID',
+
+  // Who may send the feed. Fails CLOSED: an empty list trusts nobody.
+  //
+  // A From header is a string the sender picks, so the allowlist alone proves
+  // nothing -- BADGE_FEED_REQUIRE_AUTH is what makes it mean something, by
+  // additionally requiring the receiving server's own DKIM/DMARC verdict.
+  // Leave it on. SPF is deliberately not accepted on its own: it validates the
+  // envelope sender, not the From address matched here.
+  BADGE_FEED_SENDERS: [],
+  BADGE_FEED_REQUIRE_AUTH: true,
+
+  // The mailbox the feed lands in. A time-driven trigger runs as whoever
+  // installed it and reads THAT account's mail, so this is asserted at run
+  // time: installed from a personal session the job would search the wrong
+  // inbox, find nothing and report success forever. VPFIN@LUSU.ca is a role
+  // account and survives staff turnover, which is why it is safe to pin to.
+  BADGE_FEED_MAILBOX: 'VPFIN@LUSU.ca',
+
+  BADGE_FEED_SUBJECT: '',                        // optional extra search filter
+  BADGE_FEED_FILENAME_PATTERN: '\\.csv$',
+  BADGE_FEED_SEARCH_DAYS: 7,                     // search window; InboxFiles prevents reprocessing
+  BADGE_FEED_MAX_THREADS: 25,
+
+  // Email has no delivery receipt. If nothing arrives the pipeline keeps
+  // running on the badges it already holds and nothing errors, so staleness
+  // has to be alarmed on explicitly. 36h allows a weekend-adjacent late send
+  // without crying wolf on an ordinary daily cadence.
+  BADGE_FEED_MAX_AGE_HOURS: 36,
+
+  // Master rows absent from the registrar source for this many consecutive
+  // ingests are reported as likely graduations. One truncated or partial
+  // source file must never be enough to condemn a roster, which is why this is
+  // a streak rather than a single observation.
+  STALE_ROW_INGESTS: 3,
 
   // --- Master list columns (bound by NAME, never by index) ----------------
   COL_STUDENT_ID: 'Student ID',
@@ -154,11 +192,6 @@ var CONFIG_DEFAULTS_ = {
   MIN_BADGE_DIGITS: 4,
   MAX_BADGE_DIGITS: 10,
 
-  // --- Cloud Run ----------------------------------------------------------
-  CLOUD_RUN_INGEST_URL: '',
-  CLOUD_RUN_PIM_URL: '',
-  SERVICE_ACCOUNT_KEY: '',       // JSON key, Script Property only
-
   // --- Staff web app ------------------------------------------------------
   // An Apps Script web app deployed with domain access is reachable by EVERY
   // account in the domain, students included. This allowlist -- not the
@@ -219,6 +252,18 @@ function describeSetup_(cfg, masterWriteEnabled) {
   if (!(cfg.STAFF_EMAILS || []).length) {
     warnings.push('STAFF_EMAILS is empty — the staff app authorises NOBODY. It fails ' +
       'closed on purpose, so set this before deploying or you will lock yourself out.');
+  }
+  if (!(cfg.BADGE_FEED_SENDERS || []).length) {
+    warnings.push('BADGE_FEED_SENDERS is empty — the badge feed trusts NOBODY, so ' +
+      'runBadgeFeedIngest() will reject every message. Set it to the card office address.');
+  }
+  if (!cfg.BADGE_FEED_REQUIRE_AUTH) {
+    warnings.push('BADGE_FEED_REQUIRE_AUTH is false — a From header alone is being trusted, ' +
+      'and anyone able to spoof one can decide who rides the bus. Turn this back on.');
+  }
+  if (!(cfg.ALERT_RECIPIENTS || []).length) {
+    warnings.push('ALERT_RECIPIENTS is empty — a stale or rejected badge feed will be ' +
+      'logged and nothing else. The whole point of the staleness check is that somebody hears it.');
   }
   if (!cfg.SOURCE_EMAIL_COLUMN) {
     warnings.push('SOURCE_EMAIL_COLUMN is unset — runBuildStudentDirectory() cannot map ' +
