@@ -208,9 +208,16 @@ function staffWorklist() {
   var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
   var read = readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID, cfg.COL_BADGE_ID, cfg.COL_CAMPUS]);
 
+  // The card office's badges live in our BadgeFeed tab until cutover, so the
+  // master's UPASSID column is not the whole truth. Without this overlay a
+  // student whose card arrived by email reads as NO_BADGE and appears on the
+  // "needs a card" list -- and staff send them away to collect one they are
+  // already carrying, while the export has them active.
+  var rows = applyBadgeFeedOverlay_(read.rows, readBadgeFeed_(), cfg).rows;
+
   var out = { paidNoBadge: [], blankCampusPaid: [], counts: {} };
 
-  read.rows.forEach(function (r) {
+  rows.forEach(function (r) {
     var d = describeStudent_(r, cfg);
     if (!d.studentId || !d.paid) return;
 
@@ -236,7 +243,10 @@ function staffLookup(query) {
   currentStaff_();
   var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
   var read = readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]);
-  var found = staffSearchRows_(read.rows, query, cfg);
+  // Same overlay as the worklist: a counter must never be told a student has
+  // no card when the export is already sending one for them.
+  var rows = applyBadgeFeedOverlay_(read.rows, readBadgeFeed_(), cfg).rows;
+  var found = staffSearchRows_(rows, query, cfg);
   return {
     matches: found.matches.map(function (r) { return describeStudent_(r, cfg); }),
     truncated: found.truncated,
@@ -258,7 +268,12 @@ function staffAssignBadge(studentId, badgeId) {
   return withLock_(function () {
     var master = getMasterSheet_();
     var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_BADGE_ID]);
-    var plan = validateBadgeAssignment_(studentId, badgeId, read.rows, cfg);
+    // Validate against master ⊕ feed so the duplicate guard sees cards issued
+    // by the card office too — assigning one that is already in the feed would
+    // otherwise pass here and hand one student's access to another. The write
+    // below still targets the master row, which the overlay preserves as _row.
+    var plan = validateBadgeAssignment_(studentId, badgeId,
+      applyBadgeFeedOverlay_(read.rows, readBadgeFeed_(), cfg).rows, cfg);
 
     // THE INTERLOCK. Everything above this line is a read.
     assertWritable_(cfg.MASTER_SHEET_NAME);

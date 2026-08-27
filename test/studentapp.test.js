@@ -15,7 +15,8 @@ const FILES = [
   'src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Activation.gs', 'src/StudentApp.gs'
 ];
 const EXPOSE = [
-  'resolveStudentByEmail_', 'studentAnswer_', 'STUDENT_DIRECTORY_HEADERS',
+  'resolveStudentByEmail_', 'studentAnswer_', 'applyBadgeFeedOverlay_',
+  'STUDENT_DIRECTORY_HEADERS',
   'STUDENT_REASON_PRIORITY_', 'STUDENT_REASON_TEXT_',
   'INACTIVE_REASONS', 'readObjects_', 'CONFIG_', 'field_'
 ];
@@ -189,4 +190,18 @@ test('the student page ships disabled', () => {
   // from the corrected rule. "You are active" while the legacy export drops
   // you is worse than showing nothing.
   assert.strictEqual(S.CONFIG_().STUDENT_APP_ENABLED, false);
+});
+
+test('a student is not told to collect a card the export already has for them', () => {
+  const S = load();
+  // The page must answer with the same facts the export acts on. Before the
+  // overlay this student is told to go and get a card while their credential
+  // is already in the allowlist.
+  const raw = rows(S, [r('2348', { slbus: 'CA$282.00' })]);
+  const overlaid = S.applyBadgeFeedOverlay_(raw, { 2348: '39070' }, S.CONFIG_()).rows;
+
+  const before = S.studentAnswer_(raw[0], S.CONFIG_());
+  const after = S.studentAnswer_(overlaid[0], S.CONFIG_());
+  assert.strictEqual(before.active, false);
+  assert.strictEqual(after.active, true);
 });

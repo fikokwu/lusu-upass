@@ -16,7 +16,7 @@ const FILES = [
 ];
 const EXPOSE = [
   'assertStaff_', 'staffSearchRows_', 'describeStudent_', 'validateBadgeAssignment_',
-  'INACTIVE_REASONS', 'readObjects_', 'CONFIG_', 'field_'
+  'applyBadgeFeedOverlay_', 'INACTIVE_REASONS', 'readObjects_', 'CONFIG_', 'field_'
 ];
 const load = () => loadScope(FILES, EXPOSE);
 
@@ -179,4 +179,49 @@ test('the assignment write path is blocked before cutover', () => {
   // staffAssignBadge validates first and only then calls assertWritable_, so
   // the counter sees a real BLOCKED message rather than a silent no-op.
   assert.throws(() => S.assertWritable_(S.CONFIG_().MASTER_SHEET_NAME), /BLOCKED/);
+});
+
+// --- the badge feed overlay ----------------------------------------------
+//
+// The card office's badges live in our BadgeFeed tab until cutover, so the
+// master's UPASSID column is not the whole truth. The worklist, the lookup and
+// the assignment guard all read master ⊕ feed for that reason.
+
+test('a student whose card arrived by email is not on the "needs a card" list', () => {
+  const S = load();
+  // Read raw, this student is NO_BADGE and staff would send them away to
+  // collect a card they are already carrying, while the export has them active.
+  const raw = rows(S, [r('2348', { slbus: 'CA$282.00' })]);
+  assert.ok(S.describeStudent_(raw[0], S.CONFIG_()).reasons
+    .includes(S.INACTIVE_REASONS.NO_BADGE));
+
+  const overlaid = S.applyBadgeFeedOverlay_(raw, { 2348: '39070' }, S.CONFIG_()).rows;
+  const d = S.describeStudent_(overlaid[0], S.CONFIG_());
+  assert.strictEqual(d.active, true);
+  assert.deepStrictEqual(d.reasons, []);
+  assert.strictEqual(d.badgeId, '39070');
+});
+
+test('the assignment guard sees a card already issued through the feed', () => {
+  const S = load();
+  // PIM keys on the credential, not the person. Without the overlay this
+  // assignment would pass and hand one student's access to the other.
+  const raw = rows(S, [r('2348', { slbus: 'CA$282.00' }), r('2349', { slbus: 'CA$282.00' })]);
+  const overlaid = S.applyBadgeFeedOverlay_(raw, { 2348: '39070' }, S.CONFIG_()).rows;
+
+  assert.throws(
+    () => S.validateBadgeAssignment_('2349', '39070', overlaid, S.CONFIG_()),
+    /already recorded against student 2348/
+  );
+});
+
+test('the overlay still points the assignment at the master row', () => {
+  const S = load();
+  // The write targets plan.row, so the overlay must preserve _row or the
+  // badge would be written against the wrong student.
+  const raw = rows(S, [r('1000'), r('2348', { slbus: 'CA$282.00' })]);
+  const overlaid = S.applyBadgeFeedOverlay_(raw, { 2348: '39070' }, S.CONFIG_()).rows;
+  const plan = S.validateBadgeAssignment_('2348', '31500', overlaid, S.CONFIG_());
+  assert.strictEqual(plan.row, 3);
+  assert.strictEqual(plan.previousBadgeId, '39070');
 });

@@ -184,7 +184,12 @@ function studentStatus() {
     };
   }
 
-  var master = readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]).rows;
+  // Overlaid with the badge feed, because this page must answer with the same
+  // facts the export acts on. Telling a student they have no card while their
+  // credential is already in the allowlist is the exact mismatch this app
+  // exists to avoid.
+  var master = applyBadgeFeedOverlay_(
+    readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]).rows, readBadgeFeed_(), cfg).rows;
 
   var ss = getSpreadsheet_();
   var dirSheet = ss.getSheetByName('StudentDirectory');
