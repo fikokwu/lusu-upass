@@ -36,9 +36,9 @@ src/
   Triggers.gs     the scheduled pipeline and its installer
   WebApp.gs       the single doGet; routes to the staff or student page
   StaffApp.gs     staff web app — server side
-  StaffApp.html   staff web app — page
+  StaffPage.html  staff web app — page
   StudentApp.gs   student lookup — server side
-  StudentApp.html student lookup — page
+  StudentPage.html student lookup — page
 test/
   util.test.js        currency/ID parsing against real production values
   sheets.test.js      interlock + column binding against the real header row
@@ -317,7 +317,7 @@ observed**. Diff a real legacy file before `DRY_RUN` comes off.
 
 ## The staff app tells the truth about what it can do
 
-`StaffApp.gs` + `StaffApp.html`, deployed as an Apps Script web app. Four
+`StaffApp.gs` + `StaffPage.html`, deployed as an Apps Script web app. Four
 things, in the order the counter needs them:
 
 1. **Worklist** — who has paid and cannot ride. Read straight from the master

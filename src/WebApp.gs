@@ -9,18 +9,24 @@
  * might open, while staff are a handful who can bookmark ?page=staff. Nothing
  * about the URL grants access — the staff page checks STAFF_EMAILS server-side
  * on every call it makes.
+ *
+ * The pages are StaffPage.html / StudentPage.html rather than StaffApp.html /
+ * StudentApp.html because Apps Script file names must be unique ACROSS types:
+ * StaffApp.gs and StaffApp.html cannot coexist, and clasp push refuses the
+ * project outright. Renaming these back would break deployment, not just
+ * these two calls.
  */
 function doGet(e) {
   var page = (e && e.parameter && e.parameter.page) || 'student';
 
   if (page === 'staff') {
-    return HtmlService.createTemplateFromFile('StaffApp')
+    return HtmlService.createTemplateFromFile('StaffPage')
       .evaluate()
       .setTitle('LUSU U-Pass — Staff')
       .addMetaTag('viewport', 'width=device-width, initial-scale=1');
   }
 
-  return HtmlService.createTemplateFromFile('StudentApp')
+  return HtmlService.createTemplateFromFile('StudentPage')
     .evaluate()
     .setTitle('LUSU U-Pass')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
