@@ -48,6 +48,19 @@
     border: 1px solid var(--line); border-radius: 3px; padding: 1px 5px; color: var(--warn);
   }
   .tag.ok { color: var(--ok); }
+  .tag.bad { color: var(--bad); }
+  .state {
+    border: 1px solid var(--line); border-left-width: 3px; border-radius: 6px;
+    padding: 12px 14px; margin-bottom: 14px; background: var(--panel);
+  }
+  .state.fresh { border-left-color: var(--ok); }
+  .state.stale { border-left-color: var(--bad); background: var(--badbg); }
+  .state .big { font-weight: 650; }
+  .kv { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .notes {
+    color: var(--muted); font-size: 12px; margin-top: 6px; white-space: pre-wrap;
+    max-height: 5.5em; overflow-y: auto;
+  }
   input[type=text] {
     font: inherit; padding: 8px 10px; border: 1px solid var(--line);
     border-radius: 6px; background: var(--bg); color: var(--fg); width: 260px;
@@ -77,6 +90,7 @@
 <nav role="tablist">
   <button role="tab" id="tab-work" aria-selected="true">Worklist</button>
   <button role="tab" id="tab-look" aria-selected="false">Lookup</button>
+  <button role="tab" id="tab-feed" aria-selected="false">Badge feed</button>
   <button role="tab" id="tab-stat" aria-selected="false">Last export</button>
 </nav>
 
@@ -88,6 +102,7 @@
     <button class="go" id="search">Search</button>
     <div id="results"></div>
   </section>
+  <section id="view-feed" hidden></section>
   <section id="view-stat" hidden></section>
 </main>
 
@@ -240,9 +255,71 @@ function doSearch() {
     document.getElementById('q').value);
 }
 
+function loadBadgeFeed() {
+  var v = document.getElementById('view-feed');
+  clear(v);
+  v.appendChild(el('p', 'Loading…', 'muted'));
+
+  google.script.run.withSuccessHandler(function (f) {
+    clear(v);
+    clearError();
+
+    // The headline answer is "is this thing being fed", because the failure
+    // mode email introduces is silence rather than an error.
+    var state = el('div', null, 'state ' + (f.stale ? 'stale' : 'fresh'));
+    state.appendChild(el('div',
+      f.stale ? 'No recent badge feed' : 'Badge feed is current', 'big'));
+    state.appendChild(el('div', f.reason, 'kv'));
+
+    var where = 'Mailbox ' + (f.mailbox || '(unset)') +
+      ' · from ' + (f.senders.length ? f.senders.join(', ') : '(nobody allowlisted)') +
+      ' · holding ' + f.badgeCount + ' badge' + (f.badgeCount === 1 ? '' : 's');
+    state.appendChild(el('div', where, 'kv'));
+    v.appendChild(state);
+
+    if (f.stale) {
+      // Named causes, because "it is stale" is not something a person can act
+      // on and all three of these are fixable at a desk.
+      var hint = el('div', null, 'kv');
+      hint.appendChild(document.createTextNode(
+        'The pipeline is still running on the badges it already holds. Usual causes: ' +
+        'the card office did not send; the message was spam-filed in the mailbox above; ' +
+        'or the sending address changed and no longer matches the allowlist.'));
+      v.appendChild(hint);
+    }
+
+    v.appendChild(el('h2', 'Recent messages'));
+    if (!f.recent.length) {
+      v.appendChild(el('p', 'No message has been considered yet.', 'muted'));
+      return;
+    }
+
+    f.recent.forEach(function (m) {
+      var wrap = el('div', null, 'row');
+      var left = el('div');
+
+      left.appendChild(el('div', m.filename || m.subject || '(no attachment)', 'name'));
+      left.appendChild(el('div',
+        m.timestamp + ' · from ' + (m.from || '—') +
+        (m.rows == null ? '' : ' · ' + m.rows + ' row' + (m.rows === 1 ? '' : 's')), 'meta'));
+      if (m.notes) left.appendChild(el('div', m.notes, 'notes'));
+      wrap.appendChild(left);
+
+      var ok = m.status === 'INGESTED';
+      var bad = m.status === 'REJECTED' || m.status === 'BLOCKED';
+      var tags = el('div', null, 'reasons');
+      tags.appendChild(el('span', m.status, 'tag' + (ok ? ' ok' : (bad ? ' bad' : ''))));
+      wrap.appendChild(tags);
+
+      v.appendChild(wrap);
+    });
+  }).withFailureHandler(function (e) { clear(v); showError(e); }).staffBadgeFeed();
+}
+
 var TABS = [
   ['tab-work', 'view-work'],
   ['tab-look', 'view-look'],
+  ['tab-feed', 'view-feed'],
   ['tab-stat', 'view-stat']
 ];
 TABS.forEach(function (pair) {
@@ -251,6 +328,9 @@ TABS.forEach(function (pair) {
       document.getElementById(p[0]).setAttribute('aria-selected', String(p[0] === pair[0]));
       document.getElementById(p[1]).hidden = p[0] !== pair[0];
     });
+    // Reloaded on every visit rather than cached: somebody opening this tab is
+    // asking whether the feed has arrived *now*.
+    if (pair[0] === 'tab-feed') loadBadgeFeed();
   };
 });
 

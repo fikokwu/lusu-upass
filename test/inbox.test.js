@@ -21,6 +21,7 @@ const EXPOSE = [
   'parseCsv_', 'csvToObjects_', 'parseFromAddress_', 'parseAuthResults_',
   'senderTrustFailure_', 'mergeBadgeFeed_', 'feedFreshness_', 'buildFeedQuery_',
   'pickAttachmentName_', 'applyBadgeFeedOverlay_', 'computeActivation_',
+  'summariseInboxHistory_', 'INBOX_STATUS',
   'INBOX_FILES_HEADERS', 'BADGE_FEED_HEADERS',
   'readObjects_', 'CONFIG_', 'field_', 'normalize_'
 ];
@@ -291,4 +292,67 @@ test('pickAttachmentName_ takes the CSV and ignores a signature image', () => {
     'cards_2026-08-27.CSV'
   );
   assert.strictEqual(S.pickAttachmentName_(['logo.png'], '\\.csv$'), '');
+});
+
+// --- what the staff page is told ------------------------------------------
+
+/** [Timestamp, MessageId, From, Subject, Filename, Rows, Status, Notes] */
+const inbox = (S, list) => S.readObjects_(
+  fakeSheet('InboxFiles', [S.INBOX_FILES_HEADERS, ...list]), []).rows;
+
+const NOW = new Date('2026-08-27T12:00:00Z');
+
+test('a rejected message today does not make the feed look fresh', () => {
+  const S = load();
+  // The whole point of the panel. A file that arrived and was refused is not
+  // a file that arrived — and from the badge counts alone the two are
+  // indistinguishable, which is why rejections are shown next to successes.
+  const rows = inbox(S, [
+    ['2026-08-20T06:00:00Z', 'a', 'co@lusu.ca', 's', 'cards.csv', 900, 'INGESTED', ''],
+    ['2026-08-27T06:00:00Z', 'b', 'evil@x.ca', 's', '', '', 'REJECTED', 'not allowlisted']
+  ]);
+  const f = S.summariseInboxHistory_(rows, 900, NOW, cfgWith(S, { BADGE_FEED_MAX_AGE_HOURS: 36 }));
+  assert.strictEqual(f.stale, true);
+  assert.match(f.lastIngestedAt, /2026-08-20/);
+});
+
+test('freshness follows the newest INGESTED message', () => {
+  const S = load();
+  const rows = inbox(S, [
+    ['2026-08-20T06:00:00Z', 'a', 'co@lusu.ca', 's', 'old.csv', 900, 'INGESTED', ''],
+    ['2026-08-27T06:00:00Z', 'b', 'co@lusu.ca', 's', 'new.csv', 950, 'INGESTED', '']
+  ]);
+  const f = S.summariseInboxHistory_(rows, 950, NOW, cfgWith(S, { BADGE_FEED_MAX_AGE_HOURS: 36 }));
+  assert.strictEqual(f.stale, false);
+  assert.match(f.lastIngestedAt, /2026-08-27/);
+});
+
+test('recent messages come back newest first, whatever order the tab is in', () => {
+  const S = load();
+  const rows = inbox(S, [
+    ['2026-08-25T06:00:00Z', 'a', 'co@lusu.ca', 's', 'mid.csv', 1, 'INGESTED', ''],
+    ['2026-08-27T06:00:00Z', 'b', 'co@lusu.ca', 's', 'new.csv', 2, 'INGESTED', ''],
+    ['2026-08-20T06:00:00Z', 'c', 'co@lusu.ca', 's', 'old.csv', 3, 'SKIPPED', '']
+  ]);
+  const f = S.summariseInboxHistory_(rows, 0, NOW, S.CONFIG_());
+  assert.deepStrictEqual(f.recent.map((m) => m.filename), ['new.csv', 'mid.csv', 'old.csv']);
+  assert.deepStrictEqual(f.counts, { INGESTED: 2, SKIPPED: 1 });
+});
+
+test('a feed that has never run reports so rather than looking healthy', () => {
+  const S = load();
+  const f = S.summariseInboxHistory_([], 0, NOW, S.CONFIG_());
+  assert.strictEqual(f.stale, true);
+  assert.strictEqual(f.lastIngestedAt, null);
+  assert.deepStrictEqual(f.recent, []);
+});
+
+test('the sender is shown as a bare address, not a display name', () => {
+  const S = load();
+  // Display names are attacker-chosen and can read like a different address.
+  const rows = inbox(S, [
+    ['2026-08-27T06:00:00Z', 'a', 'Card Office <co@lusu.ca>', 's', 'c.csv', 1, 'INGESTED', '']
+  ]);
+  const f = S.summariseInboxHistory_(rows, 1, NOW, S.CONFIG_());
+  assert.strictEqual(f.recent[0].from, 'co@lusu.ca');
 });

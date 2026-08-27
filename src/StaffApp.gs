@@ -238,6 +238,23 @@ function staffWorklist() {
   return out;
 }
 
+/**
+ * Badge feed health.
+ *
+ * The feed is now the pipeline's main input, and before this the only way to
+ * tell whether it had arrived was to open a spreadsheet tab or wait for an
+ * alert email. Staff at a counter will not do either.
+ */
+function staffBadgeFeed() {
+  currentStaff_();
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var sheet = getSpreadsheet_().getSheetByName('InboxFiles');
+  var rows = (sheet && sheet.getLastRow() > 1)
+    ? readObjects_(sheet, INBOX_FILES_HEADERS).rows
+    : [];
+  return summariseInboxHistory_(rows, readBadgeFeedEntries_().length, new Date(), cfg);
+}
+
 /** Look a student up by ID or name. */
 function staffLookup(query) {
   currentStaff_();

@@ -317,7 +317,7 @@ observed**. Diff a real legacy file before `DRY_RUN` comes off.
 
 ## The staff app tells the truth about what it can do
 
-`StaffApp.gs` + `StaffApp.html`, deployed as an Apps Script web app. Three
+`StaffApp.gs` + `StaffApp.html`, deployed as an Apps Script web app. Four
 things, in the order the counter needs them:
 
 1. **Worklist** — who has paid and cannot ride. Read straight from the master
@@ -328,7 +328,17 @@ things, in the order the counter needs them:
    activation engine's reason codes, read from `activationDecision_` rather than
    re-derived, so a student is never told one thing while the export does
    another.
-3. **Assignment** — recording a badge. This writes to the master and is
+3. **Badge feed** — is the pipeline actually being fed. The feed is the main
+   input now, and before this tab the only ways to know were opening a
+   spreadsheet tab or waiting for an alert email; nobody at a counter does
+   either. It answers the headline question first — current or not, and how
+   long since the last file — then lists recent messages with their status.
+   Rejections and blocks are shown next to successes deliberately: "no file
+   today" and "a file arrived and we refused it" are indistinguishable from
+   the badge counts alone and need completely different responses. When it is
+   stale it names the three fixable causes rather than just saying so.
+
+4. **Assignment** — recording a badge. This writes to the master and is
    therefore **blocked until Phase 5**, and the page says so in a banner instead
    of hiding the button. An app that appeared to assign a badge while the legacy
    script is still what PIM reads would send staff away believing a student was
@@ -336,6 +346,12 @@ things, in the order the counter needs them:
    later: at cutover the same button starts working.
 
 Two things worth knowing about it:
+
+All four read the master **overlaid with the badge feed**, because the card
+office's badges live in our `BadgeFeed` tab until cutover. Reading the master
+raw would put a student whose card arrived by email on the "needs a card" list
+and send them away to collect one they are already carrying, while the export
+had them active the whole time.
 
 - **Authorisation fails closed.** A web app deployed with domain access is
   reachable by every account in the domain, students included. `STAFF_EMAILS` —

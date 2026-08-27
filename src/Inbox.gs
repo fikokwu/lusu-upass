@@ -596,3 +596,65 @@ function checkBadgeFeedFreshness() {
   console.warn('Badge feed STALE. ' + f.reason);
   return f;
 }
+
+/**
+ * Summarise recent inbox activity for the staff page. Pure.
+ *
+ * Staff have no other view of whether the pipeline is being fed.
+ * checkBadgeFeedFreshness() emails an alert, but an alert nobody happens to be
+ * reading is not a status, and the failure mode this guards is silence — the
+ * job runs, finds nothing, and reports success.
+ *
+ * Rejections and blocks are shown alongside successes deliberately. "No file
+ * today" and "a file arrived and we refused it" look identical from the badge
+ * counts alone and need completely different responses.
+ */
+function summariseInboxHistory_(rows, badgeCount, now, cfg, limit) {
+  var entries = (rows || []).map(function (r) {
+    return {
+      timestamp: field_(r, 'Timestamp'),
+      from: parseFromAddress_(field_(r, 'From')),
+      subject: String(field_(r, 'Subject') == null ? '' : field_(r, 'Subject')),
+      filename: String(field_(r, 'Filename') == null ? '' : field_(r, 'Filename')),
+      rows: field_(r, 'Rows'),
+      status: String(field_(r, 'Status') == null ? '' : field_(r, 'Status')),
+      notes: String(field_(r, 'Notes') == null ? '' : field_(r, 'Notes'))
+    };
+  });
+
+  function ms(v) {
+    var t = v ? new Date(v).getTime() : NaN;
+    return isNaN(t) ? 0 : t;
+  }
+  entries.sort(function (a, b) { return ms(b.timestamp) - ms(a.timestamp); });
+
+  var counts = {};
+  entries.forEach(function (e) { counts[e.status] = (counts[e.status] || 0) + 1; });
+
+  var lastIngested = null;
+  for (var i = 0; i < entries.length; i++) {
+    if (entries[i].status === INBOX_STATUS.INGESTED) { lastIngested = entries[i]; break; }
+  }
+
+  var f = feedFreshness_(lastIngested ? lastIngested.timestamp : null, now,
+                         cfg.BADGE_FEED_MAX_AGE_HOURS);
+
+  return {
+    mailbox: cfg.BADGE_FEED_MAILBOX || '',
+    senders: (cfg.BADGE_FEED_SENDERS || []).slice(),
+    maxAgeHours: cfg.BADGE_FEED_MAX_AGE_HOURS,
+    stale: f.stale,
+    ageHours: f.ageHours == null ? null : Math.round(f.ageHours * 10) / 10,
+    reason: f.reason,
+    lastIngestedAt: lastIngested ? String(lastIngested.timestamp) : null,
+    badgeCount: badgeCount,
+    counts: counts,
+    recent: entries.slice(0, limit || 15).map(function (e) {
+      return {
+        timestamp: String(e.timestamp), from: e.from, subject: e.subject,
+        filename: e.filename, rows: e.rows === '' || e.rows == null ? null : e.rows,
+        status: e.status, notes: e.notes
+      };
+    })
+  };
+}
