@@ -45,7 +45,7 @@ var MASTER_WRITE_ENABLED = true;
  * Empty means no spreadsheet is authorised, and assertWritable_ will name the
  * currently configured ID so it can be pasted here deliberately.
  */
-var WRITE_TARGET_SPREADSHEET_ID = '';
+var WRITE_TARGET_SPREADSHEET_ID = '';  // spreadsheet ID: set locally, never published
 
 /** Defaults. Any key here can be overridden by a Script Property of the same name. */
 var CONFIG_DEFAULTS_ = {
