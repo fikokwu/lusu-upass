@@ -660,10 +660,68 @@ The export's line ending, trailing newline and sort order are **inferred, not
 observed**. Diff a real legacy file before `DRY_RUN` comes off.
 
 
+## Ageing out will not fire on a partial file
+
+Measured on the real master: a single `FALL 2026 AUG 24` tab — dated before
+term starts — is missing **914 of the 2137 currently-riding students**. Almost
+none of them graduated; they have not registered yet. Unguarded, three ingests
+in that state would mark all 914 `NOT_CURRENT_STUDENT` and take them off the
+bus.
+
+`assertAbsenceRateAcceptable_()` refuses to advance streaks past
+`ABSENCE_ALERT_PCT` of the riding roster — the same shape as
+`assertOrphanRateAcceptable_()` on the badge feed, and for the same reason:
+past a certain fraction, "these students left" stops being the likely
+explanation. The ingest itself still completes; only the ageing-out is skipped,
+and it alarms.
+
+At the genuine annual rollover this **will** block, which is exactly when it
+should. A near-total roster change and a partial upload are indistinguishable
+from the data, and the difference is a judgement a person makes.
+
+Streaks also track only students who **would currently export**. Tracking every
+absent row put 5585 students in `AbsenceStreak` against the 914 who could
+actually lose a pass — six times the noise, and none of the extra rows could
+cost anybody a seat, because a student with no fee or no card is already
+inactive.
+
 ## The staff app tells the truth about what it can do
 
-`StaffApp.gs` + `StaffPage.html`, deployed as an Apps Script web app. Four
-things, in the order the counter needs them:
+`StaffApp.gs` + `StaffPage.html`, deployed as an Apps Script web app.
+
+**The page is built around the sequence a counter actually follows**, because
+a student is standing there and the job is to answer one question and then fix
+whatever the answer was.
+
+- **Front desk.** Search is the front door — a number matches exactly after
+  normalisation, anything else is a name. One student fills the screen: the
+  **verdict first** ("their card works" / "their card does not work"), then a
+  four-step pipeline showing *where they are stuck* — fee or entitlement, card
+  issued, Thunder Bay campus, sent to Transit — then the fix for the first
+  blocking step, bordered, with the others still reachable below it. Reading a
+  list of reason codes and working out which to deal with first is work the
+  page should be doing.
+
+  A recent-students strip and `/` to jump back to search: staff deal with the
+  same student twice more often than you would expect, and retyping a
+  nine-digit number to check whether the last change landed is how a queue
+  stalls. Every action re-reads the student and reports what to do next —
+  recording a payment for someone with no card says *"now issue them a card —
+  Step 2 below"*.
+
+- **Work queues.** Four of them, with counts: paid-no-card, paid-campus-unknown,
+  opted out, no longer current. **2186 students are in the first one**, so a
+  flat list is a wall rather than a queue: it filters, pages, reports its own
+  total, and every row is one click from the front desk where the fix lives.
+  The server sends compact rows for these — shipping the full description of
+  2186 students over `google.script.run` for a list that shows a name and a
+  campus would be megabytes.
+
+- **System.** Is the pipeline being fed, and what did it last send. Both
+  failure modes here are silent ones, so both are answered before anything
+  else on the tab.
+
+What each part is for:
 
 1. **Worklist** — who has paid and cannot ride. Read straight from the master
    rather than from the last data-quality scan, because someone standing at the

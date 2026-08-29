@@ -3,15 +3,23 @@
 <head>
 <base target="_top">
 <style>
+  /* ---------------------------------------------------------------------
+     Built for a service counter: a student is standing there, and the job is
+     to answer "can they ride" and then fix whatever the answer was. So the
+     search box is the front door, one student fills the screen, and the fix
+     for each blocker sits under the step it belongs to.
+     --------------------------------------------------------------------- */
   :root {
     --bg: #ffffff; --fg: #16181d; --muted: #5c6470; --line: #dfe3e9;
-    --panel: #f6f7f9; --accent: #1a4d8f; --ok: #146c43; --warn: #8a5a00;
+    --panel: #f6f7f9; --panel2: #eceff3; --accent: #1a4d8f;
+    --ok: #146c43; --okbg: #e8f5ee; --warn: #8a5a00; --warnbg: #fdf4e3;
     --bad: #a5231c; --badbg: #fdeceb;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #14161a; --fg: #e8eaed; --muted: #9aa3ae; --line: #2c3038;
-      --panel: #1c1f25; --accent: #7fb0ee; --ok: #6fcf97; --warn: #e0b252;
+      --panel: #1c1f25; --panel2: #23272e; --accent: #7fb0ee;
+      --ok: #6fcf97; --okbg: #16261d; --warn: #e0b252; --warnbg: #2a2213;
       --bad: #f08a84; --badbg: #331c1a;
     }
   }
@@ -20,86 +28,163 @@
     margin: 0; background: var(--bg); color: var(--fg);
     font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
-  header { border-bottom: 1px solid var(--line); padding: 12px 16px; }
-  h1 { font-size: 16px; margin: 0; font-weight: 650; }
-  .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
-  .banner {
-    background: var(--badbg); color: var(--bad); border-bottom: 1px solid var(--line);
-    padding: 10px 16px; font-size: 13px;
+  header {
+    border-bottom: 1px solid var(--line); padding: 10px 16px;
+    display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
   }
+  h1 { font-size: 15px; margin: 0; font-weight: 650; white-space: nowrap; }
+  .sub { color: var(--muted); font-size: 12.5px; margin-left: auto; }
+  .banner { padding: 10px 16px; font-size: 13px; border-bottom: 1px solid var(--line); }
+  .banner.bad { background: var(--badbg); color: var(--bad); }
   .banner b { font-weight: 650; }
-  nav { display: flex; gap: 4px; padding: 8px 16px 0; border-bottom: 1px solid var(--line); }
+
+  nav { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); }
   nav button {
     background: none; border: 0; border-bottom: 2px solid transparent;
-    padding: 8px 12px; font: inherit; color: var(--muted); cursor: pointer;
+    padding: 10px 14px; font: inherit; font-size: 14px; color: var(--muted); cursor: pointer;
   }
-  nav button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
-  main { padding: 16px; max-width: 900px; }
-  .row {
-    display: flex; gap: 12px; align-items: baseline; justify-content: space-between;
-    padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px;
-    background: var(--panel); margin-bottom: 8px; flex-wrap: wrap;
+  nav button:hover { color: var(--fg); }
+  nav button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+  nav .pill {
+    display: inline-block; margin-left: 6px; font-size: 11px; padding: 0 6px;
+    border-radius: 9px; background: var(--panel2); color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
-  .name { font-weight: 600; }
-  .meta { color: var(--muted); font-size: 13px; }
-  .reasons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
-  .tag {
-    font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    border: 1px solid var(--line); border-radius: 3px; padding: 1px 5px; color: var(--warn);
+  main { padding: 16px; max-width: 980px; }
+  h2 { font-size: 13px; margin: 22px 0 8px; text-transform: uppercase;
+       letter-spacing: .06em; color: var(--muted); font-weight: 650; }
+  h2:first-child { margin-top: 0; }
+  .muted { color: var(--muted); }
+  .explain { color: var(--muted); font-size: 13px; margin: 0 0 14px; max-width: 66ch; }
+
+  /* --- search: the front door --- */
+  .searchbar { display: flex; gap: 8px; margin-bottom: 4px; }
+  .searchbar input {
+    flex: 1; font: inherit; font-size: 16px; padding: 11px 13px;
+    border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--fg);
   }
-  .tag.ok { color: var(--ok); }
-  .tag.bad { color: var(--bad); }
-  /* The reason CHIP is now plain English; the code rides along beside it in
-     monospace so the counter and a student can still name the same thing. */
-  .tag.reason { font-family: inherit; font-size: 12px; }
-  .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-          font-size: 10px; color: var(--muted); margin-left: 5px; }
-  .actions { margin-top: 6px; }
-  .action { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
-  .action b { color: var(--fg); font-weight: 600; }
-  .repl { color: var(--warn); }
-  .hist { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
-  .hist div { margin-top: 2px; }
-  button.link { background: none; border: 0; padding: 0; font: inherit;
-                font-size: 12.5px; color: var(--accent); cursor: pointer;
-                text-decoration: underline; }
-  .explain { color: var(--muted); font-size: 13px; margin: 0 0 12px; max-width: 62ch; }
-  .money { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
-  .moneyrow { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
-  .moneyrow input, .moneyrow select {
-    font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line);
-    border-radius: 6px; background: var(--bg); color: var(--fg);
+  .searchbar input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .hint { color: var(--muted); font-size: 12px; margin: 0 0 16px; }
+
+  /* --- the verdict, first thing on the screen --- */
+  .verdict {
+    border-radius: 10px; padding: 14px 16px; margin-bottom: 2px;
+    border: 1px solid var(--line); border-left-width: 4px;
   }
-  .moneyrow button.go { padding: 6px 12px; font-size: 13px; }
-  .paid { color: var(--ok); font-size: 13px; font-weight: 600; }
-  .refused { color: var(--bad); font-size: 13px; font-weight: 600; }
+  .verdict.yes { background: var(--okbg); border-left-color: var(--ok); }
+  .verdict.no  { background: var(--badbg); border-left-color: var(--bad); }
+  .verdict .who { font-size: 18px; font-weight: 650; }
+  .verdict .says { font-size: 14px; margin-top: 2px; font-weight: 600; }
+  .verdict.yes .says { color: var(--ok); }
+  .verdict.no  .says { color: var(--bad); }
+  .verdict .facts { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+
+  /* --- the pipeline: where this student is stuck --- */
+  .steps { display: flex; gap: 8px; margin: 14px 0 6px; flex-wrap: wrap; }
+  .step {
+    flex: 1 1 150px; border: 1px solid var(--line); border-radius: 8px;
+    padding: 9px 11px; background: var(--panel);
+  }
+  .step.done { border-color: var(--ok); }
+  .step.block { border-color: var(--bad); background: var(--badbg); }
+  .step .n { font-size: 11px; color: var(--muted); letter-spacing: .05em; }
+  .step .t { font-weight: 600; font-size: 13.5px; margin-top: 1px; }
+  .step .s { font-size: 12px; margin-top: 2px; }
+  .step.done .s { color: var(--ok); }
+  .step.block .s { color: var(--bad); }
+  .step.wait .s { color: var(--muted); }
+
+  /* --- an action panel, one per blocker --- */
+  .act {
+    border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+    margin-bottom: 10px; background: var(--panel);
+  }
+  .act.focus { border-color: var(--accent); border-width: 2px; padding: 13px 15px; }
+  .act h3 { font-size: 14px; margin: 0 0 3px; font-weight: 650; }
+  .act .why { color: var(--muted); font-size: 12.5px; margin-bottom: 10px; max-width: 62ch; }
+  .act .why b { color: var(--fg); font-weight: 600; }
+  .row2 { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+  .row2 input, .row2 select {
+    font: inherit; font-size: 14px; padding: 8px 10px;
+    border: 1px solid var(--line); border-radius: 7px;
+    background: var(--bg); color: var(--fg);
+  }
+  button.go {
+    font: inherit; font-size: 14px; padding: 8px 15px; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 7px;
+    background: var(--panel2); color: var(--fg);
+  }
+  button.go:hover:not(:disabled) { border-color: var(--accent); }
+  button.go:disabled { opacity: .55; cursor: default; }
+  button.go.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.go.danger { color: var(--bad); }
+  button.link {
+    background: none; border: 0; padding: 0; font: inherit; font-size: 12.5px;
+    color: var(--accent); cursor: pointer; text-decoration: underline;
+  }
+
+  /* --- queues --- */
+  .qhead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .qhead input {
+    font: inherit; font-size: 14px; padding: 8px 10px; width: 240px;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--fg);
+  }
+  .qrow {
+    display: flex; gap: 10px; align-items: baseline; justify-content: space-between;
+    padding: 8px 11px; border: 1px solid var(--line); border-radius: 7px;
+    background: var(--panel); margin-bottom: 5px;
+  }
+  .qrow .nm { font-weight: 600; }
+  .qrow .mt { color: var(--muted); font-size: 12.5px; }
+  .pager { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+
+  /* --- tiles --- */
+  .tiles { display: flex; gap: 10px; flex-wrap: wrap; }
+  .tile {
+    flex: 1 1 150px; border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; background: var(--panel); cursor: pointer; text-align: left;
+    font: inherit; color: inherit;
+  }
+  .tile:hover { border-color: var(--accent); }
+  .tile .big { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tile .lbl { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+  .tile.warnish .big { color: var(--warn); }
+  .tile.badish .big { color: var(--bad); }
+  .tile.okish .big { color: var(--ok); }
+
   .state {
-    border: 1px solid var(--line); border-left-width: 3px; border-radius: 6px;
-    padding: 12px 14px; margin-bottom: 14px; background: var(--panel);
+    border: 1px solid var(--line); border-left-width: 3px; border-radius: 8px;
+    padding: 12px 14px; margin-bottom: 12px; background: var(--panel);
   }
   .state.fresh { border-left-color: var(--ok); }
   .state.stale { border-left-color: var(--bad); background: var(--badbg); }
   .state .big { font-weight: 650; }
-  .kv { color: var(--muted); font-size: 13px; margin-top: 6px; }
-  .notes {
-    color: var(--muted); font-size: 12px; margin-top: 6px; white-space: pre-wrap;
-    max-height: 5.5em; overflow-y: auto;
+  .kv { color: var(--muted); font-size: 12.5px; margin-top: 5px; }
+  .notes { color: var(--muted); font-size: 12px; margin-top: 5px; white-space: pre-wrap;
+           max-height: 5.5em; overflow-y: auto; }
+  .tag {
+    font-size: 11.5px; border: 1px solid var(--line); border-radius: 4px;
+    padding: 1px 6px; color: var(--warn);
   }
-  input[type=text] {
-    font: inherit; padding: 8px 10px; border: 1px solid var(--line);
-    border-radius: 6px; background: var(--bg); color: var(--fg); width: 260px;
-  }
-  button.go {
-    font: inherit; padding: 8px 14px; border: 1px solid var(--line);
-    border-radius: 6px; background: var(--panel); color: var(--fg); cursor: pointer;
-  }
+  .tag.ok { color: var(--ok); } .tag.bad { color: var(--bad); }
+  .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          font-size: 10px; color: var(--muted); margin-left: 5px; }
   .err {
     background: var(--badbg); color: var(--bad); border: 1px solid var(--line);
-    border-radius: 6px; padding: 10px 12px; margin: 8px 0; white-space: pre-wrap;
+    border-radius: 8px; padding: 10px 12px; margin: 8px 0; white-space: pre-wrap;
   }
-  .muted { color: var(--muted); }
-  h2 { font-size: 14px; margin: 20px 0 8px; }
-  .count { font-variant-numeric: tabular-nums; }
+  .okmsg {
+    background: var(--okbg); color: var(--ok); border: 1px solid var(--line);
+    border-radius: 8px; padding: 10px 12px; margin: 8px 0;
+  }
+  .recent { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .recent button {
+    font: inherit; font-size: 12.5px; padding: 3px 9px; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 20px;
+    background: var(--panel); color: var(--muted);
+  }
+  .recent button:hover { color: var(--fg); border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -109,27 +194,20 @@
   <div class="sub" id="who">Loading…</div>
 </header>
 
-<div class="banner" id="banner" hidden></div>
+<div class="banner bad" id="banner" hidden></div>
 
 <nav role="tablist">
-  <button role="tab" id="tab-work" aria-selected="true">Worklist</button>
-  <button role="tab" id="tab-look" aria-selected="false">Lookup</button>
-  <button role="tab" id="tab-feed" aria-selected="false">Badge feed</button>
-  <button role="tab" id="tab-stat" aria-selected="false">Last export</button>
+  <button role="tab" id="tab-desk" aria-selected="true">Front desk</button>
+  <button role="tab" id="tab-queue" aria-selected="false">Work queues<span class="pill" id="pill-queue">–</span></button>
+  <button role="tab" id="tab-sys" aria-selected="false">System</button>
 </nav>
 
 <main>
-  <div id="err"></div>
-  <section id="view-work"></section>
-  <section id="view-look" hidden>
-    <input type="text" id="q" placeholder="Student ID or name" autocomplete="off">
-    <button class="go" id="search">Search</button>
-    <div id="results"></div>
-  </section>
-  <section id="view-feed" hidden></section>
-  <section id="view-stat" hidden></section>
+  <div id="msg"></div>
+  <section id="view-desk"></section>
+  <section id="view-queue" hidden></section>
+  <section id="view-sys" hidden></section>
 </main>
-
 <script>
 // Everything below builds DOM nodes and sets textContent. Nothing from the
 // spreadsheet is ever concatenated into innerHTML: staff edit those cells by
@@ -141,475 +219,755 @@ function el(tag, text, cls) {
   return n;
 }
 function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
-
-function showError(e) {
-  var box = document.getElementById('err');
-  clear(box);
-  box.appendChild(el('div', (e && e.message) ? e.message : String(e), 'err'));
+function input(ph, w) {
+  var i = document.createElement('input');
+  i.type = 'text'; i.placeholder = ph; if (w) i.style.width = w;
+  return i;
 }
-function clearError() { clear(document.getElementById('err')); }
 
-function studentRow(s, opts) {
-  var wrap = el('div', null, 'row');
-  var left = el('div');
+var MSG = function () { return document.getElementById('msg'); };
+function showError(e) {
+  clear(MSG());
+  MSG().appendChild(el('div', (e && e.message) ? e.message : String(e), 'err'));
+  MSG().scrollIntoView({ block: 'nearest' });
+}
+function showOk(text) {
+  clear(MSG());
+  MSG().appendChild(el('div', text, 'okmsg'));
+}
+function clearMsg() { clear(MSG()); }
+
+var STATE = { student: null, worklist: null, queue: 'paidNoBadge', qpage: 0, recent: [] };
+var PAGE_SIZE = 25;
+
+// ===================== FRONT DESK =========================================
+//
+// One student at a time, because that is how a counter works: somebody is
+// standing there. Search, then the answer, then the fix for whatever the
+// answer was — in the order the answer has to be fixed in.
+
+function renderDesk() {
+  var v = document.getElementById('view-desk');
+  clear(v);
+
+  var bar = el('div', null, 'searchbar');
+  var q = input('Student number or name', null);
+  q.id = 'q';
+  var go = el('button', 'Search', 'go primary');
+  go.onclick = doSearch;
+  q.addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch(); });
+  bar.appendChild(q);
+  bar.appendChild(go);
+  v.appendChild(bar);
+  v.appendChild(el('p', 'A number is matched exactly — 0002348 and 2348 are the ' +
+    'same student. Anything else is a name search.', 'hint'));
+
+  // Somewhere to get back to. Staff deal with the same student twice more
+  // often than you would think, and retyping a nine-digit number to check
+  // whether the last change landed is how a queue stalls.
+  if (STATE.recent.length) {
+    var r = el('div', null, 'recent');
+    r.appendChild(el('span', 'Recent: ', 'mt'));
+    STATE.recent.forEach(function (s) {
+      var b = el('button', s.name || s.studentId);
+      b.onclick = function () {
+        document.getElementById('q').value = s.studentId;
+        doSearch();
+      };
+      r.appendChild(b);
+    });
+    v.appendChild(r);
+  }
+
+  v.appendChild(el('div', null, 'results')).id = 'results';
+  if (STATE.student) renderStudent(STATE.student);
+  q.focus();
+}
+
+function doSearch() {
+  var box = document.getElementById('results');
+  var term = document.getElementById('q').value;
+  clear(box); clearMsg();
+  box.appendChild(el('p', 'Searching…', 'muted'));
+
+  google.script.run.withSuccessHandler(function (r) {
+    clear(box);
+    if (!r.matches.length) {
+      box.appendChild(el('p', 'No student matched "' + term + '".', 'muted'));
+      return;
+    }
+    if (r.matches.length === 1) {
+      STATE.student = r.matches[0];
+      rememberStudent(r.matches[0]);
+      renderStudent(r.matches[0]);
+      return;
+    }
+    // Several people share a name often enough that picking for them would
+    // show one student another's fees. Make them choose.
+    box.appendChild(el('h2', r.total + ' matches' + (r.truncated
+      ? ' — showing the first ' + r.matches.length + ', narrow the search' : '')));
+    r.matches.forEach(function (s) {
+      var row = el('div', null, 'qrow');
+      var left = el('div');
+      left.appendChild(el('div', (s.firstName + ' ' + s.lastName).trim(), 'nm'));
+      left.appendChild(el('div', 'ID ' + s.studentId + ' · ' + (s.campus || 'campus unknown') +
+        (s.active ? ' · active' : ' · not active'), 'mt'));
+      row.appendChild(left);
+      var pick = el('button', 'Open', 'go');
+      pick.onclick = function () {
+        STATE.student = s; rememberStudent(s); renderStudent(s);
+      };
+      row.appendChild(pick);
+      box.appendChild(row);
+    });
+  }).withFailureHandler(function (e) { clear(box); showError(e); }).staffLookup(term);
+}
+
+function rememberStudent(s) {
+  var name = (s.firstName + ' ' + s.lastName).trim() || s.studentId;
+  STATE.recent = [{ studentId: s.studentId, name: name }].concat(
+    STATE.recent.filter(function (r) { return r.studentId !== s.studentId; })).slice(0, 6);
+}
+
+/** Re-fetch one student and redraw, after any action that changed them. */
+function refreshStudent(id, okText) {
+  if (okText) showOk(okText);
+  google.script.run.withSuccessHandler(function (r) {
+    var hit = r.matches.filter(function (m) { return m.studentId === id; })[0];
+    if (hit) { STATE.student = hit; renderStudent(hit); }
+    loadWorklist(true);
+  }).withFailureHandler(showError).staffLookup(id);
+}
+
+// --- one student: verdict, pipeline, then the fix -------------------------
+
+function renderStudent(s) {
+  var box = document.getElementById('results');
+  clear(box);
 
   var name = (s.firstName + ' ' + s.lastName).trim() || '(no name on file)';
-  left.appendChild(el('div', name, 'name'));
 
-  var meta = el('div', null, 'meta');
-  meta.appendChild(document.createTextNode(
-    'ID ' + s.studentId + ' · row ' + s.row +
-    ' · campus ' + (s.campus || '—') +
-    ' · card ' + (s.badgeId || '—')));
-  // Only shown when it is non-zero. "0 replacements" on ten thousand rows is
-  // noise; "3 replacements" is the thing somebody is at the counter about.
+  // 1. THE ANSWER, before anything else. The student asked one question.
+  var v = el('div', null, 'verdict ' + (s.active ? 'yes' : 'no'));
+  v.appendChild(el('div', name, 'who'));
+  v.appendChild(el('div', s.active
+    ? 'Their card works — they can ride today'
+    : 'Their card does not work', 'says'));
+  var facts = 'ID ' + s.studentId + ' · ' + (s.campus || 'campus unknown') +
+    ' · card ' + (s.badgeId || 'none') +
+    (s.enrolType ? ' · ' + s.enrolType : '');
   if (s.replacements > 0) {
-    meta.appendChild(document.createTextNode(' · '));
-    meta.appendChild(el('span',
-      s.replacements + ' replacement' + (s.replacements === 1 ? '' : 's'), 'repl'));
+    facts += ' · ' + s.replacements + ' replacement' + (s.replacements === 1 ? '' : 's');
   }
-  left.appendChild(meta);
+  v.appendChild(el('div', facts, 'facts'));
+  box.appendChild(v);
 
-  var tags = el('div', null, 'reasons');
-  if (s.active) {
-    tags.appendChild(el('span', 'Active — card works', 'tag ok'));
-  } else {
-    (s.reasonText || []).forEach(function (t) {
-      var chip = el('span', null, 'tag reason');
-      chip.appendChild(document.createTextNode(t.label));
-      // The code is kept, deliberately: it is short, stable and greppable, and
-      // it is how a phone call about one student stays about one student.
-      chip.appendChild(el('span', t.code, 'code'));
-      chip.title = t.code + ' — ' + t.action;
-      tags.appendChild(chip);
-    });
-  }
-  left.appendChild(tags);
+  // 2. WHERE THEY ARE STUCK. Three things have to be true, in this order, and
+  //    showing them as a pipeline means staff can see at a glance which one to
+  //    deal with instead of reading a list of codes and working it out.
+  box.appendChild(pipeline(s));
 
-  // What to do next, spelled out. Shown in Lookup, where somebody is diagnosing
-  // one student, and not in the Worklist, where thirty identical paragraphs
-  // would bury the queue they are trying to work through.
-  if (opts && opts.explain && !s.active && (s.reasonText || []).length) {
-    var acts = el('div', null, 'actions');
-    s.reasonText.forEach(function (t) {
-      var line = el('div', null, 'action');
+  // 3. THE FIX, for the first thing that is blocking. Everything else is still
+  //    reachable below it, but the blocking step is the one with the border.
+  var blocker = firstBlocker(s);
+  box.appendChild(feePanel(s, blocker === 'fee'));
+  box.appendChild(cardPanel(s, blocker === 'card'));
+  if (!isTbay(s)) box.appendChild(campusPanel(s));
+
+  // 4. Anything that is not an action: the remaining reasons, and history.
+  var rest = (s.reasonText || []).filter(function (t) {
+    return ['NO_QUALIFYING_FEE', 'OPTED_OUT', 'NO_BADGE', 'BADGE_NOT_PLAUSIBLE',
+            'CAMPUS_BLANK', 'CAMPUS_NOT_EXPORTED'].indexOf(t.code) === -1;
+  });
+  if (rest.length) {
+    var other = el('div', null, 'act');
+    other.appendChild(el('h3', 'Also on this record'));
+    rest.forEach(function (t) {
+      var line = el('div', null, 'why');
       line.appendChild(el('b', t.label + ': '));
       line.appendChild(document.createTextNode(t.action));
-      acts.appendChild(line);
+      other.appendChild(line);
     });
-    left.appendChild(acts);
+    box.appendChild(other);
   }
 
-  // Money. Shown only in Lookup, where somebody is dealing with one student:
-  // a payment control on every row of a 33-row queue is a mis-click waiting to
-  // happen, and the queue is for issuing cards, not taking money.
-  if (opts && opts.explain) {
-    left.appendChild(optInBox(s));
+  box.appendChild(historyPanel(s));
+}
+
+function isTbay(s) {
+  return !(s.reasonText || []).some(function (t) {
+    return t.code === 'CAMPUS_BLANK' || t.code === 'CAMPUS_NOT_EXPORTED';
+  });
+}
+function hasReason(s, code) {
+  return (s.reasons || []).indexOf(code) !== -1;
+}
+
+/** Which step to put the border on. Fee before card, deliberately. */
+function firstBlocker(s) {
+  if (hasReason(s, 'NOT_CURRENT_STUDENT')) return 'none';
+  if (hasReason(s, 'OPTED_OUT') || hasReason(s, 'NO_QUALIFYING_FEE')) return 'fee';
+  if (hasReason(s, 'NO_BADGE') || hasReason(s, 'BADGE_NOT_PLAUSIBLE')) return 'card';
+  return 'none';
+}
+
+function pipeline(s) {
+  var wrap = el('div', null, 'steps');
+
+  function step(n, title, state, text) {
+    var d = el('div', null, 'step ' + state);
+    d.appendChild(el('div', n, 'n'));
+    d.appendChild(el('div', title, 't'));
+    d.appendChild(el('div', text, 's'));
+    return d;
   }
 
-  if (opts && opts.explain && s.replacements > 0) {
-    var histBox = el('div', null, 'hist');
-    var link = el('button', 'Show card history (' + s.replacements + ')', 'link');
-    link.onclick = function () {
-      link.disabled = true;
-      link.textContent = 'Loading…';
-      google.script.run.withSuccessHandler(function (h) {
-        clear(histBox);
-        if (!h.assignments.length) {
-          histBox.appendChild(el('div',
-            'No history recorded here. The count came from the master list, so ' +
-            'these replacements predate this app.'));
-          return;
-        }
-        h.assignments.forEach(function (a) {
-          histBox.appendChild(el('div',
-            a.assignedAt + ' · ' + (a.replacement ? 'replaced' : 'first card') + ' · ' +
-            (a.previousBadgeId || '—') + ' → ' + a.badgeId + ' · by ' + a.user));
-        });
-      }).withFailureHandler(function (e) {
-        link.disabled = false;
-        link.textContent = 'Show card history (' + s.replacements + ')';
-        showError(e);
-      }).staffBadgeHistory(s.studentId);
-    };
-    histBox.appendChild(link);
-    left.appendChild(histBox);
-  }
+  // Fee. Entitlements count as satisfied — Staff, HUM101 and IAP ride without
+  // paying anything, so "unpaid" would be actively misleading on those rows.
+  var feeState, feeText;
+  if (hasReason(s, 'OPTED_OUT')) { feeState = 'block'; feeText = 'Opted out — refunded'; }
+  else if (s.entitlement) { feeState = 'done'; feeText = s.entitlement + ' entitlement'; }
+  else if (hasReason(s, 'NO_QUALIFYING_FEE')) { feeState = 'block'; feeText = 'Nothing paid'; }
+  else if (s.onRegistrarLevy) { feeState = 'done'; feeText = 'Charged through tuition'; }
+  else { feeState = 'done'; feeText = 'Opted in — CA$' + (s.optInFee || 0).toFixed(2); }
+  wrap.appendChild(step('STEP 1', 'Fee or entitlement', feeState, feeText));
 
-  wrap.appendChild(left);
+  var cardState, cardText;
+  if (hasReason(s, 'NO_BADGE')) { cardState = 'block'; cardText = 'No card on file'; }
+  else if (hasReason(s, 'BADGE_NOT_PLAUSIBLE')) { cardState = 'block'; cardText = 'Card number invalid'; }
+  else { cardState = 'done'; cardText = 'Card ' + s.badgeId; }
+  wrap.appendChild(step('STEP 2', 'Card issued', cardState, cardText));
 
-  if (opts && opts.assign) {
-    var box = el('div');
-    var input = document.createElement('input');
-    input.type = 'text';
-    input.placeholder = 'Badge number';
-    input.style.width = '130px';
-    var btn = el('button', 'Assign', 'go');
-    btn.onclick = function () {
-      clearError();
-      btn.disabled = true;
-      btn.textContent = 'Saving…';
-      google.script.run
-        .withSuccessHandler(function () { loadWorklist(); })
-        .withFailureHandler(function (e) {
-          btn.disabled = false; btn.textContent = 'Assign'; showError(e);
-        })
-        .staffAssignBadge(s.studentId, input.value);
-    };
-    box.appendChild(input);
-    box.appendChild(btn);
-    wrap.appendChild(box);
-  }
+  var campState, campText;
+  if (hasReason(s, 'CAMPUS_BLANK')) { campState = 'block'; campText = 'Campus not recorded'; }
+  else if (hasReason(s, 'CAMPUS_NOT_EXPORTED')) { campState = 'block'; campText = s.campus + ' — not Thunder Bay'; }
+  else { campState = 'done'; campText = s.campus; }
+  wrap.appendChild(step('STEP 3', 'Thunder Bay campus', campState, campText));
+
+  wrap.appendChild(step('RESULT', 'Sent to Transit',
+    s.active ? 'done' : 'wait',
+    s.active ? 'Yes — on the next build' : 'Not until the above is fixed'));
   return wrap;
 }
 
-/**
- * Opt-in / opt-out for one student.
- *
- * There is deliberately no "activate" switch. Activation is computed from the
- * rule and always carries a reason; recording the payment makes the student
- * active for a reason that is TRUE, and the same control read backwards is how
- * they come off again.
- */
-function optInBox(s) {
-  var box = el('div', null, 'money');
+// --- STEP 1: fee or entitlement ------------------------------------------
 
-  if (s.enrolType) box.appendChild(el('div', 'Enrolment type: ' + s.enrolType, 'action'));
-  box.appendChild(entitlementControl(s));
+function feePanel(s, focus) {
+  var p = el('div', null, 'act' + (focus ? ' focus' : ''));
+  p.appendChild(el('h3', 'Step 1 — Fee or entitlement'));
 
-  // An OPTED-OUT student. The way back is paying at the office, so they get the
-  // opt-in controls even though a fee may still sit in their row.
-  if (s.optedOut) {
-    box.appendChild(el('div', 'Opted out — refunded, not entitled to ride', 'refused'));
-    box.appendChild(el('div',
-      'They can come back by paying the fee here. Recording it lifts the opt-out ' +
-      'and restores the pass the same day.', 'action'));
-    box.appendChild(optInControls(s, 'Record opt-in (lifts opt-out)'));
-    return box;
+  var why = el('div', null, 'why');
+
+  if (hasReason(s, 'OPTED_OUT')) {
+    why.appendChild(el('b', 'Opted out and refunded. '));
+    why.appendChild(document.createTextNode(
+      'They were approved to opt out, so the tuition levy on their account no ' +
+      'longer entitles them to ride. Paying here puts them back on the bus the ' +
+      'same day.'));
+    p.appendChild(why);
+    p.appendChild(payControls(s, 'Take payment and lift the opt-out'));
+    return p;
   }
 
   if (s.entitlement) {
-    box.appendChild(el('div', 'Rides on the ' + s.entitlement + ' entitlement — no fee required',
-      'paid'));
-    return box;
+    why.appendChild(el('b', 'Rides on the ' + s.entitlement + ' entitlement. '));
+    why.appendChild(document.createTextNode('No fee is required.'));
+    p.appendChild(why);
+    p.appendChild(entitlementControls(s));
+    return p;
   }
 
-  // ENTITLED: either the tuition levy or a counter payment. Both can be opted
-  // out of, but they do different things — see staffRecordOptOut.
-  if (s.optInFee > 0 || s.onRegistrarLevy) {
-    box.appendChild(el('div', s.onRegistrarLevy
-      ? 'Charged through tuition (SLBUS levy)'
-      : 'Opted in — CA$' + s.optInFee.toFixed(2) + ' on file', 'paid'));
-
-    if (s.onRegistrarLevy) {
-      // Saying this plainly matters: staff will otherwise expect the number in
-      // SLBUS to change and think the opt-out failed when it does not.
-      box.appendChild(el('div',
-        'The levy itself belongs to the Registrar and will not change here — ' +
-        'the opt-out is recorded against their enrolment type, which is what ' +
-        'takes them off the Transit list.', 'action'));
-    }
-
-    var reason = document.createElement('input');
-    reason.type = 'text';
-    reason.placeholder = 'Reason / approval reference (required)';
-    reason.style.width = '260px';
-    var out = el('button', 'Record opt-out', 'go');
-    out.onclick = function () {
-      if (!reason.value.trim()) { showError({ message: 'Give a reason for the opt-out.' }); return; }
-      // This takes somebody off the bus. One confirm, naming the student.
-      if (!window.confirm('Refund and opt out ' + (s.firstName + ' ' + s.lastName).trim() +
-          ' (' + s.studentId + ')?\n\nThey come off the Transit list at the next build.')) return;
-      clearError();
-      out.disabled = true; out.textContent = 'Saving…';
-      google.script.run
-        .withSuccessHandler(function () { doSearch(); })
-        .withFailureHandler(function (e) {
-          out.disabled = false; out.textContent = 'Record opt-out'; showError(e);
-        })
-        .staffRecordOptOut(s.studentId, reason.value, '', '');
-    };
-    var line = el('div', null, 'moneyrow');
-    line.appendChild(reason);
-    line.appendChild(out);
-    box.appendChild(line);
-    return box;
+  if (hasReason(s, 'NO_QUALIFYING_FEE')) {
+    why.appendChild(el('b', 'The registrar has charged them nothing. '));
+    why.appendChild(document.createTextNode(
+      'Take the fee here and they are active, or grant an entitlement if they ' +
+      'are staff, HUM101 or IAP.'));
+    p.appendChild(why);
+    p.appendChild(payControls(s, 'Record payment'));
+    p.appendChild(entitlementControls(s));
+    return p;
   }
 
-  box.appendChild(el('div', 'No U-Pass fee on file. Recording a payment is what ' +
-    'makes this student active.', 'action'));
-  box.appendChild(optInControls(s, 'Record opt-in'));
-  return box;
-}
+  // Paid, one way or the other.
+  why.appendChild(el('b', s.onRegistrarLevy
+    ? 'Charged through tuition. '
+    : 'Opted in at the counter — CA$' + (s.optInFee || 0).toFixed(2) + '. '));
+  why.appendChild(document.createTextNode(s.onRegistrarLevy
+    ? 'The levy belongs to the Registrar and will not change here. An approved ' +
+      'opt-out is recorded against their enrolment type instead, and that is ' +
+      'what takes them off the Transit list.'
+    : 'Reversing this refunds them and takes them off the Transit list.'));
+  p.appendChild(why);
 
-/**
- * Grant or clear Staff / HUM101 / IAP.
- *
- * Only these appear. Opt-in and Opt-Out Fee Refunded both move money, and
- * setting either from a dropdown would put a student on or off the bus with no
- * amount, no method, no receipt and no dated record — and a hand-set opt-in
- * would then be wiped by the September reset with nothing to show they paid.
- */
-function entitlementControl(s) {
-  var wrap = el('div', null, 'moneyrow');
-  var sel = document.createElement('select');
-
-  var opts = [''].concat(s.manualEnrolTypes || []);
-  opts.forEach(function (v) {
-    var o = document.createElement('option');
-    o.value = v;
-    o.textContent = v || 'No entitlement';
-    if (v === s.entitlement) o.selected = true;
-    sel.appendChild(o);
-  });
-
-  var btn = el('button', 'Set entitlement', 'go');
-  btn.onclick = function () {
-    clearError();
-    btn.disabled = true; btn.textContent = 'Saving…';
+  var reason = input('Reason / approval reference (required)', '270px');
+  var out = el('button', 'Record opt-out', 'go danger');
+  out.onclick = function () {
+    if (!reason.value.trim()) { showError({ message: 'Give a reason for the opt-out.' }); return; }
+    var nm = (s.firstName + ' ' + s.lastName).trim();
+    if (!window.confirm('Opt ' + nm + ' (' + s.studentId + ') out of the U-Pass?\n\n' +
+      'They come off the Transit list at the next build.')) return;
+    clearMsg();
+    out.disabled = true; out.textContent = 'Saving…';
     google.script.run
-      .withSuccessHandler(function () { doSearch(); })
-      .withFailureHandler(function (e) {
-        btn.disabled = false; btn.textContent = 'Set entitlement'; showError(e);
+      .withSuccessHandler(function () {
+        refreshStudent(s.studentId, 'Opt-out recorded for ' + nm + '.');
       })
-      .staffSetEnrolType(s.studentId, sel.value, '');
+      .withFailureHandler(function (e) {
+        out.disabled = false; out.textContent = 'Record opt-out'; showError(e);
+      })
+      .staffRecordOptOut(s.studentId, reason.value, '', '');
   };
-
-  wrap.appendChild(sel);
-  wrap.appendChild(btn);
-  return wrap;
+  var r = el('div', null, 'row2');
+  r.appendChild(reason); r.appendChild(out);
+  p.appendChild(r);
+  p.appendChild(entitlementControls(s));
+  return p;
 }
 
-/** Amount / method / reference and the button that records them. */
-function optInControls(s, label) {
-  var amount = document.createElement('input');
-  amount.type = 'text';
-  amount.placeholder = 'Amount';
-  amount.style.width = '90px';
-
+function payControls(s, label) {
+  var amount = input('Amount', '100px');
   var method = document.createElement('select');
-  ['', 'cash', 'debit', 'credit', 'cheque', 'student account', 'waived']
-    .forEach(function (m) {
-      var o = document.createElement('option');
-      o.value = m;
-      o.textContent = m || 'How paid…';
-      method.appendChild(o);
-    });
+  ['', 'cash', 'debit', 'credit', 'cheque', 'student account', 'waived'].forEach(function (m) {
+    var o = document.createElement('option');
+    o.value = m; o.textContent = m || 'How paid…';
+    method.appendChild(o);
+  });
+  var ref = input('Receipt / ref', '140px');
 
-  var ref = document.createElement('input');
-  ref.type = 'text';
-  ref.placeholder = 'Receipt / ref';
-  ref.style.width = '120px';
-
-  var go = el('button', label, 'go');
+  var go = el('button', label, 'go primary');
   go.onclick = function () {
-    clearError();
+    clearMsg();
     go.disabled = true; go.textContent = 'Saving…';
     google.script.run
-      .withSuccessHandler(function () { doSearch(); })
+      .withSuccessHandler(function () {
+        refreshStudent(s.studentId,
+          'Payment recorded. ' + (s.badgeId
+            ? 'They can ride once the next build runs.'
+            : 'Now issue them a card — Step 2 below.'));
+      })
       .withFailureHandler(function (e) {
         go.disabled = false; go.textContent = label; showError(e);
       })
       .staffRecordOptIn(s.studentId, amount.value, method.value, ref.value, '');
   };
 
-  var r = el('div', null, 'moneyrow');
+  var r = el('div', null, 'row2');
   [amount, method, ref, go].forEach(function (n) { r.appendChild(n); });
   return r;
 }
 
-function loadStatus() {
-  google.script.run.withSuccessHandler(function (st) {
-    document.getElementById('who').textContent = 'Signed in as ' + st.email;
-
-    var banner = document.getElementById('banner');
-    if (!st.masterWriteEnabled) {
-      clear(banner);
-      banner.hidden = false;
-      banner.appendChild(el('b', 'Pre-cutover: read-only. '));
-      banner.appendChild(document.createTextNode(
-        'The legacy script is still what Transit reads, so badge assignment is ' +
-        'blocked here. Record badges in ' + st.masterSheet + ' as usual — this ' +
-        'app will not put a student on a bus yet.'));
-    } else {
-      banner.hidden = true;
-    }
-
-    var v = document.getElementById('view-stat');
-    clear(v);
-
-    // "No export has run yet" is true and tells a staff member nothing. This
-    // tab is the only place they can see what was last handed to Transit, so
-    // it has to say what an export IS before it reports on one.
-    v.appendChild(el('p',
-      'The allowlist file sent to Thunder Bay Transit. Their system pulls it ' +
-      'six times a day and the file IS the allowlist — any card missing from ' +
-      'it stops working at the farebox by the next pull. This shows what the ' +
-      'last build contained, so you can tell "everyone is fine" from ' +
-      '"the file went out short".', 'explain'));
-
-    if (!st.lastExport) {
-      v.appendChild(el('p',
-        'No export has been built by this system yet. That is expected before ' +
-        'cutover — the legacy script is still what Transit reads, so nothing ' +
-        'here affects anyone today.', 'muted'));
-      return;
-    }
-    var e = st.lastExport;
-    v.appendChild(el('h2', 'Last export'));
-    var d = el('div', null, 'row');
-    var l = el('div');
-    l.appendChild(el('div', e.status + ' · ' + e.activeStudents + ' active students · ' +
-      e.tokens + ' credentials', 'name'));
-    l.appendChild(el('div', e.timestamp, 'meta'));
-    if (e.notes) l.appendChild(el('div', e.notes, 'meta'));
-    d.appendChild(l);
-    v.appendChild(d);
-  }).withFailureHandler(showError).staffStatus();
+function entitlementControls(s) {
+  var r = el('div', null, 'row2');
+  r.style.marginTop = '8px';
+  var sel = document.createElement('select');
+  [''].concat(s.manualEnrolTypes || []).forEach(function (v) {
+    var o = document.createElement('option');
+    o.value = v; o.textContent = v || 'No entitlement';
+    if (v === s.entitlement) o.selected = true;
+    sel.appendChild(o);
+  });
+  var btn = el('button', 'Set entitlement', 'go');
+  btn.onclick = function () {
+    clearMsg();
+    btn.disabled = true; btn.textContent = 'Saving…';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        refreshStudent(s.studentId, res.changed
+          ? 'Enrolment type set to "' + res.to + '".'
+          : 'Already set to that — nothing changed.');
+      })
+      .withFailureHandler(function (e) {
+        btn.disabled = false; btn.textContent = 'Set entitlement'; showError(e);
+      })
+      .staffSetEnrolType(s.studentId, sel.value, '');
+  };
+  r.appendChild(sel); r.appendChild(btn);
+  return r;
 }
 
-function loadWorklist() {
-  var v = document.getElementById('view-work');
-  clear(v);
-  v.appendChild(el('p', 'Loading…', 'muted'));
+// --- STEP 2: the card -----------------------------------------------------
 
+function cardPanel(s, focus) {
+  var p = el('div', null, 'act' + (focus ? ' focus' : ''));
+  p.appendChild(el('h3', 'Step 2 — Card'));
+
+  var why = el('div', null, 'why');
+  if (hasReason(s, 'NO_BADGE')) {
+    why.appendChild(el('b', 'No card on file. '));
+    why.appendChild(document.createTextNode(
+      'Issue one and enter its number, or check the System tab — the card ' +
+      'office file may simply not have arrived.'));
+  } else if (hasReason(s, 'BADGE_NOT_PLAUSIBLE')) {
+    why.appendChild(el('b', 'The number on file is not usable. '));
+    why.appendChild(document.createTextNode(
+      '"' + s.badgeId + '" is not 4-10 digits, so Transit would reject it. ' +
+      'Re-read the number from the card itself.'));
+  } else {
+    why.appendChild(el('b', 'Card ' + s.badgeId + ' on file. '));
+    why.appendChild(document.createTextNode(
+      'Entering a different number here records a replacement — the old card ' +
+      'stops working at the next build.'));
+  }
+  p.appendChild(why);
+
+  var badge = input(s.badgeId ? 'New card number (replacement)' : 'Card number', '200px');
+  var btn = el('button', s.badgeId ? 'Replace card' : 'Assign card',
+    'go' + (focus ? ' primary' : ''));
+  btn.onclick = function () {
+    clearMsg();
+    btn.disabled = true; btn.textContent = 'Saving…';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        refreshStudent(s.studentId, res.isReplacement
+          ? 'Card replaced — this is replacement #' + res.replacements + '. ' +
+            'Card ' + res.previousBadgeId + ' stops working at the next build.'
+          : 'Card ' + res.badgeId + ' assigned.');
+      })
+      .withFailureHandler(function (e) {
+        btn.disabled = false;
+        btn.textContent = s.badgeId ? 'Replace card' : 'Assign card';
+        showError(e);
+      })
+      .staffAssignBadge(s.studentId, badge.value);
+  };
+  badge.addEventListener('keydown', function (e) { if (e.key === 'Enter') btn.click(); });
+
+  var r = el('div', null, 'row2');
+  r.appendChild(badge); r.appendChild(btn);
+  p.appendChild(r);
+  return p;
+}
+
+function campusPanel(s) {
+  var p = el('div', null, 'act');
+  p.appendChild(el('h3', 'Step 3 — Campus'));
+  var why = el('div', null, 'why');
+  if (hasReason(s, 'CAMPUS_BLANK')) {
+    why.appendChild(el('b', 'No campus recorded. '));
+    why.appendChild(document.createTextNode(
+      'Eligibility cannot be decided either way without it. This comes from the ' +
+      'registrar file and cannot be set here — chase the registrar record.'));
+  } else {
+    why.appendChild(el('b', 'Campus is ' + s.campus + '. '));
+    why.appendChild(document.createTextNode(
+      'The Thunder Bay U-Pass does not apply. Working as intended — no action.'));
+  }
+  p.appendChild(why);
+  return p;
+}
+
+function historyPanel(s) {
+  var p = el('div', null, 'act');
+  p.appendChild(el('h3', 'History'));
+  var body = el('div', null, 'why');
+  p.appendChild(body);
+
+  var row = el('div', null, 'row2');
+  var cards = el('button', 'Card history' +
+    (s.replacements > 0 ? ' (' + s.replacements + ' replacements)' : ''), 'link');
+  cards.onclick = function () {
+    google.script.run.withSuccessHandler(function (h) {
+      clear(body);
+      if (!h.assignments.length) {
+        body.appendChild(el('div', 'Nothing recorded here — any replacements predate this app.'));
+        return;
+      }
+      h.assignments.forEach(function (a) {
+        body.appendChild(el('div', a.assignedAt + ' · ' +
+          (a.replacement ? 'replaced' : 'first card') + ' · ' +
+          (a.previousBadgeId || '—') + ' → ' + a.badgeId + ' · by ' + a.user));
+      });
+    }).withFailureHandler(showError).staffBadgeHistory(s.studentId);
+  };
+  var pays = el('button', 'Payment history', 'link');
+  pays.onclick = function () {
+    google.script.run.withSuccessHandler(function (h) {
+      clear(body);
+      if (!h.payments.length) {
+        body.appendChild(el('div', 'No counter payments recorded for this student.'));
+        return;
+      }
+      h.payments.forEach(function (a) {
+        body.appendChild(el('div', a.timestamp + ' · ' + a.action + ' · CA$' +
+          a.amount.toFixed(2) + ' · ' + (a.method || '—') +
+          (a.reference ? ' · ref ' + a.reference : '') + ' · by ' + a.user +
+          (a.note ? ' — ' + a.note : '')));
+      });
+    }).withFailureHandler(showError).staffOptInHistory(s.studentId);
+  };
+  row.appendChild(cards);
+  row.appendChild(el('span', ' · ', 'mt'));
+  row.appendChild(pays);
+  p.insertBefore(row, body);
+  return p;
+}
+
+// ===================== WORK QUEUES ========================================
+//
+// 2186 students are paid with no card. A flat list of that is not a queue,
+// it is a wall — so this filters, pages, and reports its own total, and every
+// row is one click from the front desk where the fix lives.
+
+var QUEUES = [
+  { key: 'paidNoBadge', label: 'Paid, no card',
+    blurb: 'They have paid and cannot ride. Issuing a card is the whole fix, and ' +
+           'this is the list this project exists to empty.' },
+  { key: 'blankCampusPaid', label: 'Paid, campus unknown',
+    blurb: 'Paid, but nobody knows which campus, so eligibility cannot be decided ' +
+           'either way. Comes from the registrar record, not from here.' },
+  { key: 'optedOut', label: 'Opted out',
+    blurb: 'Approved to opt out and refunded. They can come back at any time by ' +
+           'paying at the counter.' },
+  { key: 'notCurrent', label: 'No longer current',
+    blurb: 'The registrar has stopped sending them for several consecutive files. ' +
+           'Usually a graduation or withdrawal — send them to the Registrar first.' }
+];
+
+function renderQueues() {
+  var v = document.getElementById('view-queue');
+  clear(v);
+
+  if (!STATE.worklist) {
+    v.appendChild(el('p', 'Loading…', 'muted'));
+    return;
+  }
+
+  var w = STATE.worklist;
+
+  var tiles = el('div', null, 'tiles');
+  QUEUES.forEach(function (q) {
+    var n = w.counts[q.key] || 0;
+    var t = el('button', null, 'tile ' + (n === 0 ? 'okish' :
+      (q.key === 'paidNoBadge' ? 'badish' : 'warnish')));
+    t.appendChild(el('div', String(n), 'big'));
+    t.appendChild(el('div', q.label, 'lbl'));
+    t.onclick = function () { STATE.queue = q.key; STATE.qpage = 0; renderQueues(); };
+    tiles.appendChild(t);
+  });
+  v.appendChild(tiles);
+
+  var def = QUEUES.filter(function (q) { return q.key === STATE.queue; })[0];
+  v.appendChild(el('h2', def.label));
+  v.appendChild(el('p', def.blurb, 'explain'));
+
+  var list = w.queues[STATE.queue] || [];
+  if (!list.length) {
+    v.appendChild(el('p', 'Nobody is in this state.', 'muted'));
+    return;
+  }
+
+  var head = el('div', null, 'qhead');
+  var filter = input('Filter by name or number', null);
+  filter.value = STATE.qfilter || '';
+  head.appendChild(filter);
+  var count = el('span', '', 'mt');
+  head.appendChild(count);
+  v.appendChild(head);
+
+  var body = el('div');
+  v.appendChild(body);
+  var pager = el('div', null, 'pager');
+  v.appendChild(pager);
+
+  function draw() {
+    var needle = (STATE.qfilter || '').trim().toLowerCase();
+    var shown = needle
+      ? list.filter(function (r) {
+          return r.name.toLowerCase().indexOf(needle) !== -1 ||
+                 r.studentId.indexOf(needle) !== -1;
+        })
+      : list;
+
+    var pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
+    if (STATE.qpage >= pages) STATE.qpage = pages - 1;
+    var from = STATE.qpage * PAGE_SIZE;
+    var page = shown.slice(from, from + PAGE_SIZE);
+
+    count.textContent = shown.length === list.length
+      ? shown.length + ' students'
+      : shown.length + ' of ' + list.length + ' match';
+
+    clear(body);
+    page.forEach(function (r) {
+      var row = el('div', null, 'qrow');
+      var left = el('div');
+      left.appendChild(el('div', r.name || '(no name on file)', 'nm'));
+      left.appendChild(el('div', 'ID ' + r.studentId + ' · row ' + r.row +
+        ' · ' + (r.campus || 'campus unknown') +
+        (r.enrolType ? ' · ' + r.enrolType : ''), 'mt'));
+      row.appendChild(left);
+      var open = el('button', 'Open', 'go');
+      open.onclick = function () {
+        selectTab('tab-desk');
+        document.getElementById('q').value = r.studentId;
+        doSearch();
+      };
+      row.appendChild(open);
+      body.appendChild(row);
+    });
+
+    clear(pager);
+    if (pages > 1) {
+      var prev = el('button', '‹ Previous', 'go');
+      prev.disabled = STATE.qpage === 0;
+      prev.onclick = function () { STATE.qpage--; draw(); };
+      var next = el('button', 'Next ›', 'go');
+      next.disabled = STATE.qpage >= pages - 1;
+      next.onclick = function () { STATE.qpage++; draw(); };
+      pager.appendChild(prev);
+      pager.appendChild(el('span', 'Page ' + (STATE.qpage + 1) + ' of ' + pages, 'mt'));
+      pager.appendChild(next);
+    }
+  }
+
+  filter.addEventListener('input', function () {
+    STATE.qfilter = filter.value; STATE.qpage = 0; draw();
+  });
+  draw();
+}
+
+function loadWorklist(quiet) {
+  if (!quiet) {
+    var v = document.getElementById('view-queue');
+    clear(v);
+    v.appendChild(el('p', 'Reading the master list…', 'muted'));
+  }
   google.script.run.withSuccessHandler(function (w) {
-    clear(v);
-    clearError();
-
-    v.appendChild(el('p',
-      'Students the system can see a problem with right now, read live from ' +
-      'the master list rather than from the last overnight scan — somebody at ' +
-      'the desk has usually just been dealt with.', 'explain'));
-
-    v.appendChild(el('h2', 'Paid, no card — cannot ride (' + w.counts.paidNoBadge + ')'));
-    if (!w.paidNoBadge.length) {
-      v.appendChild(el('p', 'Nobody is in this state. This is the goal.', 'muted'));
-    }
-    w.paidNoBadge.forEach(function (s) {
-      v.appendChild(studentRow(s, { assign: true }));
-    });
-
-    v.appendChild(el('h2', 'Paid, campus unknown — eligibility undecidable (' +
-      w.counts.blankCampusPaid + ')'));
-    if (!w.blankCampusPaid.length) {
-      v.appendChild(el('p', 'None.', 'muted'));
-    }
-    w.blankCampusPaid.forEach(function (s) { v.appendChild(studentRow(s, {})); });
-  }).withFailureHandler(function (e) { clear(v); showError(e); }).staffWorklist();
+    STATE.worklist = w;
+    document.getElementById('pill-queue').textContent =
+      String(w.counts.paidNoBadge + w.counts.blankCampusPaid);
+    if (!document.getElementById('view-queue').hidden) renderQueues();
+  }).withFailureHandler(function (e) {
+    document.getElementById('pill-queue').textContent = '!';
+    if (!quiet) { clear(document.getElementById('view-queue')); showError(e); }
+  }).staffWorklist();
 }
 
-function doSearch() {
-  var v = document.getElementById('results');
-  clear(v);
-  clearError();
-  v.appendChild(el('p', 'Searching…', 'muted'));
+// ===================== SYSTEM =============================================
+//
+// Is the pipeline being fed, and what did it last send. Both failure modes
+// here are silent ones, so both get answered before anything else on the tab.
 
-  google.script.run.withSuccessHandler(function (r) {
-    clear(v);
-    if (!r.matches.length) {
-      v.appendChild(el('p', 'No student matched.', 'muted'));
-      return;
-    }
-    // A silently truncated list at a counter means someone gets told they are
-    // not in the system.
-    if (r.truncated) {
-      v.appendChild(el('p', 'Showing ' + r.matches.length + ' of ' + r.total +
-        ' matches — narrow the search.', 'muted'));
-    }
-    r.matches.forEach(function (s) {
-      v.appendChild(studentRow(s, { assign: true, explain: true }));
-    });
-  }).withFailureHandler(function (e) { clear(v); showError(e); }).staffLookup(
-    document.getElementById('q').value);
-}
-
-function loadBadgeFeed() {
-  var v = document.getElementById('view-feed');
+function renderSystem() {
+  var v = document.getElementById('view-sys');
   clear(v);
   v.appendChild(el('p', 'Loading…', 'muted'));
 
   google.script.run.withSuccessHandler(function (f) {
     clear(v);
-    clearError();
 
-    // The headline answer is "is this thing being fed", because the failure
-    // mode email introduces is silence rather than an error.
+    v.appendChild(el('h2', 'Card office feed'));
     var state = el('div', null, 'state ' + (f.stale ? 'stale' : 'fresh'));
-    state.appendChild(el('div',
-      f.stale ? 'No recent badge feed' : 'Badge feed is current', 'big'));
+    state.appendChild(el('div', f.stale ? 'No recent badge feed' : 'Badge feed is current', 'big'));
     state.appendChild(el('div', f.reason, 'kv'));
-
-    var where = 'Mailbox ' + (f.mailbox || '(unset)') +
+    state.appendChild(el('div', 'Mailbox ' + (f.mailbox || '(unset)') +
       ' · from ' + (f.senders.length ? f.senders.join(', ') : '(nobody allowlisted)') +
-      ' · holding ' + f.badgeCount + ' badge' + (f.badgeCount === 1 ? '' : 's');
-    state.appendChild(el('div', where, 'kv'));
+      ' · holding ' + f.badgeCount + ' badge' + (f.badgeCount === 1 ? '' : 's'), 'kv'));
     v.appendChild(state);
 
     if (f.stale) {
-      // Named causes, because "it is stale" is not something a person can act
-      // on and all three of these are fixable at a desk.
-      var hint = el('div', null, 'kv');
-      hint.appendChild(document.createTextNode(
+      v.appendChild(el('p',
         'The pipeline is still running on the badges it already holds. Usual causes: ' +
         'the card office did not send; the message was spam-filed in the mailbox above; ' +
-        'or the sending address changed and no longer matches the allowlist.'));
-      v.appendChild(hint);
+        'or the sending address changed and no longer matches the allowlist.', 'explain'));
     }
 
-    v.appendChild(el('h2', 'Recent messages'));
-    if (!f.recent.length) {
-      v.appendChild(el('p', 'No message has been considered yet.', 'muted'));
-      return;
+    if (f.recent.length) {
+      v.appendChild(el('h2', 'Recent messages'));
+      f.recent.forEach(function (m) {
+        var row = el('div', null, 'qrow');
+        var left = el('div');
+        left.appendChild(el('div', m.filename || m.subject || '(no attachment)', 'nm'));
+        left.appendChild(el('div', m.timestamp + ' · from ' + (m.from || '—') +
+          (m.rows == null ? '' : ' · ' + m.rows + ' row' + (m.rows === 1 ? '' : 's')), 'mt'));
+        if (m.notes) left.appendChild(el('div', m.notes, 'notes'));
+        row.appendChild(left);
+        var ok = m.status === 'INGESTED';
+        var bad = m.status === 'REJECTED' || m.status === 'BLOCKED';
+        row.appendChild(el('span', m.status, 'tag' + (ok ? ' ok' : (bad ? ' bad' : ''))));
+        v.appendChild(row);
+      });
     }
 
-    f.recent.forEach(function (m) {
-      var wrap = el('div', null, 'row');
-      var left = el('div');
-
-      left.appendChild(el('div', m.filename || m.subject || '(no attachment)', 'name'));
-      left.appendChild(el('div',
-        m.timestamp + ' · from ' + (m.from || '—') +
-        (m.rows == null ? '' : ' · ' + m.rows + ' row' + (m.rows === 1 ? '' : 's')), 'meta'));
-      if (m.notes) left.appendChild(el('div', m.notes, 'notes'));
-      wrap.appendChild(left);
-
-      var ok = m.status === 'INGESTED';
-      var bad = m.status === 'REJECTED' || m.status === 'BLOCKED';
-      var tags = el('div', null, 'reasons');
-      tags.appendChild(el('span', m.status, 'tag' + (ok ? ' ok' : (bad ? ' bad' : ''))));
-      wrap.appendChild(tags);
-
-      v.appendChild(wrap);
-    });
+    renderExport(v);
   }).withFailureHandler(function (e) { clear(v); showError(e); }).staffBadgeFeed();
 }
 
-var TABS = [
-  ['tab-work', 'view-work'],
-  ['tab-look', 'view-look'],
-  ['tab-feed', 'view-feed'],
-  ['tab-stat', 'view-stat']
-];
-TABS.forEach(function (pair) {
-  document.getElementById(pair[0]).onclick = function () {
-    TABS.forEach(function (p) {
-      document.getElementById(p[0]).setAttribute('aria-selected', String(p[0] === pair[0]));
-      document.getElementById(p[1]).hidden = p[0] !== pair[0];
-    });
-    // Reloaded on every visit rather than cached: somebody opening this tab is
-    // asking whether the feed has arrived *now*.
-    if (pair[0] === 'tab-feed') loadBadgeFeed();
-  };
+function renderExport(v) {
+  v.appendChild(el('h2', 'Last export to Transit'));
+  v.appendChild(el('p',
+    'The allowlist file Thunder Bay Transit pulls six times a day. The file IS ' +
+    'the allowlist — any card missing from it stops working at the farebox by ' +
+    'the next pull, so this is how you tell "everyone is fine" from "the file ' +
+    'went out short".', 'explain'));
+
+  var e = STATE.lastExport;
+  if (!e) {
+    v.appendChild(el('p',
+      'No export has been built by this system yet. That is expected before ' +
+      'cutover — the legacy script is still what Transit reads, so nothing here ' +
+      'affects anyone today.', 'muted'));
+    return;
+  }
+  var d = el('div', null, 'qrow');
+  var l = el('div');
+  l.appendChild(el('div', e.status + ' · ' + e.activeStudents + ' active students · ' +
+    e.tokens + ' credentials', 'nm'));
+  l.appendChild(el('div', e.timestamp, 'mt'));
+  if (e.notes) l.appendChild(el('div', e.notes, 'notes'));
+  d.appendChild(l);
+  v.appendChild(d);
+}
+
+// ===================== SHELL ==============================================
+
+var TABS = [['tab-desk', 'view-desk'], ['tab-queue', 'view-queue'], ['tab-sys', 'view-sys']];
+
+function selectTab(id) {
+  TABS.forEach(function (p) {
+    document.getElementById(p[0]).setAttribute('aria-selected', String(p[0] === id));
+    document.getElementById(p[1]).hidden = p[0] !== id;
+  });
+  clearMsg();
+  if (id === 'tab-desk') renderDesk();
+  // Both of these answer "is it true NOW", so they are re-read on every visit
+  // rather than cached: somebody opening them is asking about this moment.
+  if (id === 'tab-queue') { if (STATE.worklist) renderQueues(); else loadWorklist(); }
+  if (id === 'tab-sys') renderSystem();
+}
+
+TABS.forEach(function (p) {
+  document.getElementById(p[0]).onclick = function () { selectTab(p[0]); };
 });
 
-document.getElementById('search').onclick = doSearch;
-document.getElementById('q').addEventListener('keydown', function (e) {
-  if (e.key === 'Enter') doSearch();
+// "/" jumps to the search box from anywhere. A counter is a keyboard, not a
+// mouse — the next student is always a search away.
+document.addEventListener('keydown', function (e) {
+  if (e.key === '/' && document.activeElement.tagName !== 'INPUT' &&
+      document.activeElement.tagName !== 'SELECT') {
+    e.preventDefault();
+    selectTab('tab-desk');
+    var q = document.getElementById('q');
+    if (q) { q.focus(); q.select(); }
+  }
 });
 
-loadStatus();
-loadWorklist();
+google.script.run.withSuccessHandler(function (st) {
+  document.getElementById('who').textContent = st.email;
+  STATE.lastExport = st.lastExport;
+
+  if (!st.masterWriteEnabled) {
+    var b = document.getElementById('banner');
+    b.hidden = false;
+    b.appendChild(el('b', 'Pre-cutover: read-only. '));
+    b.appendChild(document.createTextNode(
+      'The legacy script is still what Transit reads, so nothing recorded here ' +
+      'reaches a farebox. Record changes in ' + st.masterSheet + ' as usual.'));
+  }
+}).withFailureHandler(showError).staffStatus();
+
+renderDesk();
+loadWorklist(true);
 </script>
 </body>
 </html>

@@ -252,27 +252,58 @@ function staffWorklist() {
     applyBadgeFeedOverlay_(read.rows, readEffectiveBadges_(), cfg).rows,
     readNotCurrentIds_(), cfg).rows;
 
-  var out = { paidNoBadge: [], blankCampusPaid: [], counts: {} };
+  var queues = { paidNoBadge: [], blankCampusPaid: [], optedOut: [], notCurrent: [] };
+  var totals = { rows: 0, active: 0 };
 
   rows.forEach(function (r) {
     var d = describeStudent_(r, cfg);
-    if (!d.studentId || !d.paid) return;
+    if (!d.studentId) return;
+    totals.rows++;
+    if (d.active) { totals.active++; return; }
 
-    if (d.reasons.indexOf(INACTIVE_REASONS.NO_BADGE) !== -1 &&
-        cfg.EXPORT_CAMPUSES.indexOf(d.campus) !== -1) {
-      out.paidNoBadge.push(d);
-    } else if (d.reasons.indexOf(INACTIVE_REASONS.CAMPUS_BLANK) !== -1) {
+    // COMPACT rows, not the full describeStudent_ object. The paid-no-card
+    // queue is 2186 students against a 13,975-row master, and shipping the
+    // whole description of each would be megabytes over google.script.run for
+    // a list that only ever shows a name and a campus. Full detail is one
+    // click away through staffLookup.
+    var brief = {
+      studentId: d.studentId,
+      name: (d.firstName + ' ' + d.lastName).trim(),
+      campus: d.campus,
+      enrolType: d.enrolType,
+      row: d.row
+    };
+
+    var isTbay = cfg.EXPORT_CAMPUSES.indexOf(d.campus) !== -1;
+
+    if (d.reasons.indexOf(INACTIVE_REASONS.NOT_CURRENT_STUDENT) !== -1) {
+      queues.notCurrent.push(brief);
+    } else if (d.reasons.indexOf(INACTIVE_REASONS.OPTED_OUT) !== -1) {
+      queues.optedOut.push(brief);
+    } else if (d.paid && d.reasons.indexOf(INACTIVE_REASONS.NO_BADGE) !== -1 && isTbay) {
+      queues.paidNoBadge.push(brief);
+    } else if (d.paid && d.reasons.indexOf(INACTIVE_REASONS.CAMPUS_BLANK) !== -1) {
       // Paid, but nobody knows which campus — so eligibility cannot be decided
       // at all. A different job from "needs a card", hence a separate list.
-      out.blankCampusPaid.push(d);
+      queues.blankCampusPaid.push(brief);
     }
   });
 
-  out.counts = {
-    paidNoBadge: out.paidNoBadge.length,
-    blankCampusPaid: out.blankCampusPaid.length
+  // Sorted by name so the same student is in the same place between visits.
+  Object.keys(queues).forEach(function (k) {
+    queues[k].sort(function (a, b) { return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0); });
+  });
+
+  return {
+    queues: queues,
+    counts: {
+      paidNoBadge: queues.paidNoBadge.length,
+      blankCampusPaid: queues.blankCampusPaid.length,
+      optedOut: queues.optedOut.length,
+      notCurrent: queues.notCurrent.length
+    },
+    totals: totals
   };
-  return out;
 }
 
 /**

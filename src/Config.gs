@@ -190,6 +190,22 @@ var CONFIG_DEFAULTS_ = {
   // a streak rather than a single observation.
   STALE_ROW_INGESTS: 3,
 
+  // Refuse to advance absence streaks when more than this share of the
+  // CURRENTLY RIDING roster is missing from the registrar file at once.
+  //
+  // Measured, not guessed: a single FALL 2026 AUG 24 tab -- dated before term
+  // starts -- is missing 914 of the riders. Almost none of them graduated;
+  // they simply have not registered yet. Unguarded, three ingests in that
+  // state would take all 914 off the bus.
+  //
+  // At the genuine annual rollover this WILL block. That is when it matters
+  // most: a near-total roster change and a partial upload look identical from
+  // the data, and the difference is a judgement a person makes.
+  ABSENCE_ALERT_PCT: 15,
+  // Below this many riders the check is skipped -- on a small staging copy a
+  // handful of absences is a large percentage and would block for nothing.
+  MIN_ABSENCE_SAMPLE: 50,
+
   // How many of the most recent weekly tabs count as "current" when deciding
   // whether the registrar still sends a student. Judged against the LAST tabs
   // in workbook order, not against every tab ever: a workbook holding a year of

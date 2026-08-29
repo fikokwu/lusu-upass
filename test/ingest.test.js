@@ -722,3 +722,61 @@ test('a new student arrives with their enrolment type already set', () => {
     [], cfg);
   assert.strictEqual(uncharged.toAdd[0]['EnrolType'], 'Not Enrolled');
 });
+
+// --- ageing out must not fire on a partial file ---------------------------
+
+test('too many missing at once blocks the ageing-out', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['assertAbsenceRateAcceptable_']));
+  const cfg = S.CONFIG_();
+  // The measured case: a FALL 2026 AUG 24 tab, dated before term starts, is
+  // missing 914 of 2137 currently-riding students. Almost none of them
+  // graduated -- they have not registered yet. Unguarded, three ingests in
+  // that state take all 914 off the bus.
+  assert.throws(() => S.assertAbsenceRateAcceptable_(914, 2137, cfg), /BLOCKED/);
+  assert.throws(() => S.assertAbsenceRateAcceptable_(914, 2137, cfg), /did not graduate at once/);
+});
+
+test('an ordinary trickle of departures is allowed through', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['assertAbsenceRateAcceptable_']));
+  const cfg = S.CONFIG_();
+  const r = S.assertAbsenceRateAcceptable_(40, 2137, cfg);
+  assert.strictEqual(r.checked, true);
+  assert.ok(r.pct < cfg.ABSENCE_ALERT_PCT);
+});
+
+test('a small roster is exempt, as one absence would be a large percentage', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['assertAbsenceRateAcceptable_']));
+  const cfg = S.CONFIG_();
+  assert.doesNotThrow(() => S.assertAbsenceRateAcceptable_(9, 10, cfg));
+  assert.strictEqual(S.assertAbsenceRateAcceptable_(9, 10, cfg).checked, false);
+});
+
+test('streaks track only students who would currently export', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['advanceAbsenceStreaks_', 'wouldExport_']));
+  const cfg = S.CONFIG_();
+  // A row with no fee or no card is already inactive, so ageing it out costs
+  // nobody a seat. Tracking every absent row instead put 5585 students in the
+  // tab against the 914 that could actually lose a pass.
+  const rider = S.readObjects_(fakeSheet('m', [MASTER_HEADERS,
+    ['500', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '35519']]), []).rows[0];
+  const noCard = S.readObjects_(fakeSheet('m', [MASTER_HEADERS,
+    ['501', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '']]), []).rows[0];
+
+  assert.strictEqual(S.wouldExport_(rider, cfg), true);
+  assert.strictEqual(S.wouldExport_(noCard, cfg), false);
+});
+
+test('a returning student has their streak cleared, not decremented', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['advanceAbsenceStreaks_']));
+  const now = new Date('2026-09-01T00:00:00Z');
+  const previous = S.readObjects_(fakeSheet('s', [
+    ['StudentID', 'ConsecutiveIngests', 'FirstAbsentAt', 'LastAbsentAt', 'JudgedAgainst'],
+    ['500', '2', now, now, 'W1'],
+    ['501', '1', now, now, 'W1']
+  ]), []).rows;
+
+  // 500 is absent again; 501 came back and must vanish from the tab entirely
+  // rather than sit there beside its own correction.
+  const rows = S.advanceAbsenceStreaks_(previous, ['500'], now, 'W2');
+  assert.deepStrictEqual(rows.map((r) => [r.StudentID, r.ConsecutiveIngests]), [['500', 3]]);
+});

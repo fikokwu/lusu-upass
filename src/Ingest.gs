@@ -320,6 +320,15 @@ function computeIngestPlan_(sourceRows, masterRows, cfg) {
  * @param seenIds  set of canonical student IDs the source did send
  * @param byId     master rows indexed by canonical student ID
  */
+function wouldExport_(m, cfg) {
+  var badge = String(field_(m, cfg.COL_BADGE_ID) == null ? '' : field_(m, cfg.COL_BADGE_ID)).trim();
+  var campus = String(field_(m, cfg.COL_CAMPUS) == null ? '' : field_(m, cfg.COL_CAMPUS)).trim();
+  var paid = (cfg.QUALIFYING_FEE_COLUMNS || []).some(function (c) {
+    return isNonZeroFee_(field_(m, c));
+  });
+  return paid && !!badge && cfg.EXPORT_CAMPUSES.indexOf(campus) !== -1;
+}
+
 function findAbsentFromSource_(seenIds, byId, cfg) {
   var absent = [];
 
@@ -329,13 +338,10 @@ function findAbsentFromSource_(seenIds, byId, cfg) {
     var m = byId[id];
     var badge = String(field_(m, cfg.COL_BADGE_ID) == null ? '' : field_(m, cfg.COL_BADGE_ID)).trim();
     var campus = String(field_(m, cfg.COL_CAMPUS) == null ? '' : field_(m, cfg.COL_CAMPUS)).trim();
-    var paid = (cfg.QUALIFYING_FEE_COLUMNS || []).some(function (c) {
-      return isNonZeroFee_(field_(m, c));
-    });
 
     // Only rows that currently cost somebody a seat are interesting. An absent
     // student with no badge or no fee is already inactive.
-    if (!paid || !badge || cfg.EXPORT_CAMPUSES.indexOf(campus) === -1) return;
+    if (!wouldExport_(m, cfg)) return;
 
     absent.push({
       studentId: id, _row: m._row, badgeId: badge, campus: campus,
@@ -588,8 +594,11 @@ function applyIngestPlan_(plan, cfg, sheet) {
   plan.priceStamps.forEach(function (st) {
     Object.keys(st.values).forEach(function (c) {
       (byColumn[c] = byColumn[c] || []).push({ row: st._row, value: st.values[c] });
-      written.stamped++;
     });
+    // Counted per ROW, matching what the preview reports. Counting cells here
+    // and rows there made identical work show up as two different numbers
+    // (4246 planned, 4274 applied) with nothing to say why.
+    written.stamped++;
   });
 
   Object.keys(byColumn).forEach(function (c) {
@@ -954,14 +963,16 @@ function runIngest(options) {
       : 'Ingest APPLIED to ' + cfg.MASTER_SHEET_NAME + ': ' +
         'add ' + totals.added + ', update ' + totals.updated +
         ', price stamps ' + totals.stamped +
-        ', enrol stamps ' + totals.enrolStamps +
-      ', blanks kept ' + totals.keptOverBlank +
+        ', enrol stamps ' + totals.enrolStamped +
+        ', blanks kept ' + totals.keptOverBlank +
         ', unchanged ' + totals.unchanged + ', blank IDs ' + totals.blank +
         ', errors ' + totals.errors +
         '\n  tab(s): ' + (names.join(', ') || '(none applied)') +
         (absence
-          ? '\n  absent from ' + absence.judgedAgainst + ': ' + absence.absent +
-            ' student(s); ' + absence.notCurrent + ' now past ' + cfg.STALE_ROW_INGESTS +
+          ? '\n  riding but absent from ' + absence.judgedAgainst + ': ' + absence.absent +
+            ' of ' + absence.exportable + ' currently riding' +
+            (absence.pct == null ? '' : ' (' + absence.pct + '%)') +
+            '; ' + absence.notCurrent + ' now past ' + cfg.STALE_ROW_INGESTS +
             ' consecutive ingests and marked NOT_CURRENT_STUDENT'
           : '') +
         (deferred
@@ -1031,10 +1042,27 @@ function advanceAbsenceStreaksFromCurrent_(cfg, now) {
     Object.keys(t.ids).forEach(function (id) { sent[id] = true; });
   });
 
-  var masterIds = readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]).rows
-    .map(function (m) { return field_(m, cfg.COL_STUDENT_ID); });
+  var masterRows = readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]).rows;
+  var byId = {};
+  var exportable = 0;
+  masterRows.forEach(function (m) {
+    var id = normalizeStudentId_(field_(m, cfg.COL_STUDENT_ID));
+    if (!id) return;
+    byId[id] = m;
+    if (wouldExport_(m, cfg)) exportable++;
+  });
 
-  var rows = advanceAbsenceStreaks_(readAbsenceStreaks_(), sent, masterIds, now, judgedAgainst);
+  // Only students who would CURRENTLY export. A row with no fee or no card is
+  // already inactive, so ageing it out costs nobody a seat and tracking it is
+  // pure noise -- 5585 rows against the 914 that actually matter.
+  var absent = findAbsentFromSource_(sent, byId, cfg);
+
+  // And refuse outright when too many are missing at once: that is a partial
+  // file, not a graduating class. Throws; runIngest reports and alerts.
+  var rate = assertAbsenceRateAcceptable_(absent.length, exportable, cfg);
+
+  var rows = advanceAbsenceStreaks_(readAbsenceStreaks_(),
+    absent.map(function (a) { return a.studentId; }), now, judgedAgainst);
 
   // Replaced wholesale, not appended: this tab reports the CURRENT streak, and
   // a student who has come back must disappear from it rather than sit there
@@ -1044,6 +1072,8 @@ function advanceAbsenceStreaksFromCurrent_(cfg, now) {
   return {
     judgedAgainst: judgedAgainst,
     absent: rows.length,
+    exportable: exportable,
+    pct: rate.checked ? Number(rate.pct.toFixed(1)) : null,
     notCurrent: Object.keys(notCurrentIdsFrom_(rows, cfg.STALE_ROW_INGESTS)).length
   };
 }

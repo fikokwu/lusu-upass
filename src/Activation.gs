@@ -677,6 +677,47 @@ var ABSENCE_STREAK_HEADERS =
   ['StudentID', 'ConsecutiveIngests', 'FirstAbsentAt', 'LastAbsentAt', 'JudgedAgainst'];
 
 /**
+ * Refuse to age out a roster when too much of it is missing at once. Pure.
+ *
+ * The same shape as assertOrphanRateAcceptable_ on the badge feed, and for the
+ * same reason: past a certain fraction, "these students left" stops being the
+ * likely explanation.
+ *
+ * The real numbers are what argue for this. A single FALL 2026 AUG 24 tab —
+ * dated before term starts — is missing 40% of the master, 914 of them
+ * currently riding. Almost none of those people graduated; the tab is early
+ * and most of them have not registered yet. Left unguarded, three ingests in
+ * that state would mark all 914 NOT_CURRENT_STUDENT and take them off the bus.
+ *
+ * At the genuine annual rollover this WILL block, which is exactly when it
+ * should: a near-total roster change is indistinguishable from a partial file,
+ * and the difference is a decision a person makes rather than one a threshold
+ * makes for them.
+ */
+function assertAbsenceRateAcceptable_(absent, exportable, cfg) {
+  var min = cfg.MIN_ABSENCE_SAMPLE || 50;
+  if (exportable < min) return { checked: false, pct: 0 };
+
+  var pct = (absent / exportable) * 100;
+  var limit = cfg.ABSENCE_ALERT_PCT || 15;
+  if (pct <= limit) return { checked: true, pct: pct };
+
+  throw new Error(
+    'BLOCKED: ' + absent + ' of ' + exportable + ' currently-riding students (' +
+    pct.toFixed(1) + '%) are missing from the registrar file, over the ' + limit +
+    '% limit. Refusing to advance absence streaks.\n' +
+    'That many people did not graduate at once. The usual cause is a tab from ' +
+    'before registration closed, or a partial upload — and acting on it would ' +
+    'take every one of them off the bus after ' + (cfg.STALE_ROW_INGESTS || 3) +
+    ' runs.\n' +
+    'The ingest itself completed; only the ageing-out was skipped. Check the ' +
+    'tab is the full current roster, then raise INGEST_CURRENT_TABS to span ' +
+    'more of the term, or ABSENCE_ALERT_PCT if this really is the annual ' +
+    'rollover.'
+  );
+}
+
+/**
  * Advance the absence streaks. Pure.
  *
  * A student the source DID send has their streak cleared outright rather than
@@ -684,11 +725,15 @@ var ABSENCE_STREAK_HEADERS =
  * somebody who missed a couple of files months apart accumulate their way to
  * being marked as gone.
  *
- * @param previous  rows already in AbsenceStreak
- * @param sentIds   canonical IDs the current tab(s) actually carried
- * @param masterIds canonical IDs present in the master
+ * Only students who WOULD CURRENTLY EXPORT are tracked. Tracking every absent
+ * row instead put 5585 people in this tab against 914 who were actually
+ * riding — six times the noise, and none of the extra rows could cost anybody
+ * a seat, because a student with no fee or no card is already inactive.
+ *
+ * @param previous   rows already in AbsenceStreak
+ * @param absentIds  canonical IDs that would export but the source did not send
  */
-function advanceAbsenceStreaks_(previous, sentIds, masterIds, now, judgedAgainst) {
+function advanceAbsenceStreaks_(previous, absentIds, now, judgedAgainst) {
   var prevById = {};
   (previous || []).forEach(function (r) {
     var id = normalizeStudentId_(field_(r, 'StudentID'));
@@ -696,10 +741,9 @@ function advanceAbsenceStreaks_(previous, sentIds, masterIds, now, judgedAgainst
   });
 
   var rows = [];
-  (masterIds || []).forEach(function (rawId) {
+  (absentIds || []).forEach(function (rawId) {
     var id = normalizeStudentId_(rawId);
     if (!id) return;
-    if (sentIds[id]) return;                       // present: streak cleared
 
     var was = prevById[id];
     var n = was ? (parseMoney_(field_(was, 'ConsecutiveIngests')) || 0) + 1 : 1;
