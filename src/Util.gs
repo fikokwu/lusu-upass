@@ -108,6 +108,113 @@ function pimToken_(facilityCode, badgeId) {
   return String(facilityCode).trim() + String(badgeId).trim();
 }
 
+/**
+ * Milliseconds since epoch for a sheet cell, or 0 when there is no usable date.
+ *
+ * Apps Script hands back a Date for a real date cell and a string for a cell
+ * somebody typed into, and the two are compared constantly here to decide
+ * which of two records about the same card is more recent. Anything
+ * unparseable returns 0 and therefore LOSES that comparison, which is the safe
+ * direction: an undated record must never outrank a dated one.
+ */
+function toTime_(v) {
+  if (v instanceof Date) { var t = v.getTime(); return isNaN(t) ? 0 : t; }
+  if (v == null || v === '') return 0;
+  var d = new Date(v);
+  var ms = d.getTime();
+  return isNaN(ms) ? 0 : ms;
+}
+
+/**
+ * The academic year a date falls in, named by the calendar year it STARTS in.
+ *
+ * 2026-08-29 -> 2026, meaning "2026-27": August starts the year, so everything
+ * from August 2026 through July 2027 — fall, winter, spring and summer terms —
+ * is one academic year. This is a rolling rule on purpose. A hardcoded 2026
+ * would keep working until the following August and then silently start
+ * ingesting last year's tabs forever, which is the exact failure it exists to
+ * prevent.
+ */
+function academicYearOf_(date, startMonth) {
+  var m = startMonth || 8;
+  var d = (date instanceof Date) ? date : new Date(date);
+  if (isNaN(d.getTime())) return null;
+  return (d.getMonth() + 1) >= m ? d.getFullYear() : d.getFullYear() - 1;
+}
+
+var SEASON_MONTH_ = {
+  fall: 9, autumn: 9, winter: 1, spring: 5, summer: 7
+};
+var MONTH_NAMES_ = ['jan', 'feb', 'mar', 'apr', 'may', 'jun',
+                    'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/**
+ * Which academic year a registrar tab NAME refers to, or null when its name
+ * does not say.
+ *
+ * The registrar names tabs however they like and nobody has promised a format,
+ * so three shapes are read, most specific first:
+ *
+ *   '2026-09-14', '2026/09'      an explicit date — the month decides
+ *   'Fall 2026', 'Winter 2027'   a season — fall starts a year, the rest end one
+ *   'Sept 2026', 'Aug 2026 W2'   a month name and a year
+ *   '2026 W3'                    a bare year, AMBIGUOUS — see below
+ *
+ * A bare year cannot say which academic year it means: tabs for 2026-27 are
+ * legitimately named both '2026' (fall) and '2027' (winter onward). So a bare
+ * year is reported as ambiguous and the caller accepts it for EITHER adjoining
+ * academic year, which is right for a workbook covering one year at a time.
+ *
+ * A name with no year at all returns null. That is not treated as "include it":
+ * a tab nobody can date is exactly the tab most likely to be an archive.
+ */
+function academicYearOfTabName_(name, startMonth) {
+  var s = String(name == null ? '' : name).toLowerCase();
+  var m = startMonth || 8;
+
+  // yyyy-mm or yyyy-mm-dd, with any of - / . as the separator.
+  var iso = s.match(/(20\d{2})[-\/.](\d{1,2})/);
+  if (iso) {
+    var mon = parseInt(iso[2], 10);
+    if (mon >= 1 && mon <= 12) {
+      return { year: (mon >= m ? +iso[1] : +iso[1] - 1), ambiguous: false };
+    }
+  }
+
+  var years = s.match(/20\d{2}/g);
+  if (!years || !years.length) return null;
+  var year = parseInt(years[years.length - 1], 10);
+
+  var season = Object.keys(SEASON_MONTH_).filter(function (k) {
+    return s.indexOf(k) !== -1;
+  })[0];
+  if (season) {
+    return { year: (SEASON_MONTH_[season] >= m ? year : year - 1), ambiguous: false };
+  }
+
+  for (var i = 0; i < MONTH_NAMES_.length; i++) {
+    if (s.indexOf(MONTH_NAMES_[i]) !== -1) {
+      return { year: ((i + 1) >= m ? year : year - 1), ambiguous: false };
+    }
+  }
+
+  return { year: year, ambiguous: true };
+}
+
+/**
+ * Does a tab name belong to the given academic year? Pure.
+ *
+ * An ambiguous bare year matches the year it starts OR the year it ends in,
+ * because '2027 W20' is a winter tab of the 2026-27 year and '2026 W3' is an
+ * autumn one. An undateable name matches nothing.
+ */
+function tabNameInAcademicYear_(name, academicYear, startMonth) {
+  var got = academicYearOfTabName_(name, startMonth);
+  if (!got) return false;
+  if (got.ambiguous) return got.year === academicYear || got.year === academicYear + 1;
+  return got.year === academicYear;
+}
+
 /** Split an array into fixed-size chunks (for CacheService 100KB/key limits). */
 function chunk_(arr, size) {
   var out = [];
@@ -124,6 +231,10 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizeStudentId_: normalizeStudentId_,
     isPlausibleBadgeId_: isPlausibleBadgeId_,
     pimToken_: pimToken_,
+    toTime_: toTime_,
+    academicYearOf_: academicYearOf_,
+    academicYearOfTabName_: academicYearOfTabName_,
+    tabNameInAcademicYear_: tabNameInAcademicYear_,
     chunk_: chunk_
   };
 }

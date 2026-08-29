@@ -157,3 +157,53 @@ test('chunk_ splits evenly and handles remainders', () => {
   assert.deepStrictEqual(U.chunk_([], 3), []);
   assert.deepStrictEqual(U.chunk_([1, 2], 5), [[1, 2]]);
 });
+
+// --- the academic year ----------------------------------------------------
+//
+// August starts the year, so Aug 2026 through Jul 2027 — fall, winter, spring
+// and summer — is one year, named 2026. The rule is rolling on purpose: a
+// hardcoded 2026 keeps working until next August and then silently ingests
+// last year's tabs forever, reporting success the whole time.
+
+const AY = require('../src/Util.gs');
+
+test('August rolls the academic year over', () => {
+  assert.strictEqual(AY.academicYearOf_(new Date('2026-07-31T12:00:00Z')), 2025);
+  assert.strictEqual(AY.academicYearOf_(new Date('2026-08-01T12:00:00Z')), 2026);
+  assert.strictEqual(AY.academicYearOf_(new Date('2027-07-31T12:00:00Z')), 2026,
+    'summer 2027 is still the 2026-27 year');
+  assert.strictEqual(AY.academicYearOf_(new Date('2027-08-01T12:00:00Z')), 2027);
+});
+
+test('a season in the tab name places it exactly', () => {
+  const y = (n) => AY.academicYearOfTabName_(n);
+  assert.deepStrictEqual(y('Fall 2026'), { year: 2026, ambiguous: false });
+  assert.deepStrictEqual(y('Winter 2027'), { year: 2026, ambiguous: false });
+  assert.deepStrictEqual(y('Spring 2027 W4'), { year: 2026, ambiguous: false });
+  assert.deepStrictEqual(y('Summer 2027'), { year: 2026, ambiguous: false });
+  assert.deepStrictEqual(y('Fall 2027'), { year: 2027, ambiguous: false },
+    'the next year must not be swept in with this one');
+});
+
+test('a month name or an explicit date places it too', () => {
+  assert.deepStrictEqual(AY.academicYearOfTabName_('Aug 2026 W2'), { year: 2026, ambiguous: false });
+  assert.deepStrictEqual(AY.academicYearOfTabName_('Feb 2027'), { year: 2026, ambiguous: false });
+  assert.deepStrictEqual(AY.academicYearOfTabName_('2026-09-14'), { year: 2026, ambiguous: false });
+  assert.deepStrictEqual(AY.academicYearOfTabName_('2027-01-05'), { year: 2026, ambiguous: false });
+});
+
+test('a bare year is ambiguous and matches either adjoining year', () => {
+  // A workbook for 2026-27 legitimately names tabs both '2026' (autumn) and
+  // '2027' (winter onward). Neither says which academic year it means.
+  assert.deepStrictEqual(AY.academicYearOfTabName_('2026 W3'), { year: 2026, ambiguous: true });
+  assert.strictEqual(AY.tabNameInAcademicYear_('2026 W3', 2026), true);
+  assert.strictEqual(AY.tabNameInAcademicYear_('2027 W20', 2026), true);
+  assert.strictEqual(AY.tabNameInAcademicYear_('2025 W8', 2026), false);
+  assert.strictEqual(AY.tabNameInAcademicYear_('2028 W1', 2026), false);
+});
+
+test('a name with no year at all belongs to no academic year', () => {
+  assert.strictEqual(AY.academicYearOfTabName_('Week 12'), null);
+  assert.strictEqual(AY.tabNameInAcademicYear_('Week 12', 2026), false);
+  assert.strictEqual(AY.tabNameInAcademicYear_('', 2026), false);
+});

@@ -28,7 +28,8 @@ var DQ_ISSUES = {
   PAID_NO_BADGE:       'PAID_NO_BADGE',
   SLBUS_ON_NON_TBAY:   'SLBUS_ON_NON_TBAY',
   SLBUO_ON_TBAY:       'SLBUO_ON_TBAY',
-  NEGATIVE_FEE:        'NEGATIVE_FEE'
+  NEGATIVE_FEE:        'NEGATIVE_FEE',
+  UNKNOWN_ENROL_TYPE:  'UNKNOWN_ENROL_TYPE'
 };
 
 /**
@@ -89,6 +90,37 @@ function scanRows_(rows, cfg) {
     if (enrol && isPlausibleBadgeId_(enrol, cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS)) {
       add(id, DQ_ISSUES.BADGE_IN_ENROLTYPE, 'block',
         where + ': EnrolType holds "' + enrol + '", which looks like a badge number');
+    }
+
+    // An EnrolType value nothing recognises.
+    //
+    // The column decides who rides — the entitlements ride with no fee at all,
+    // and the opt-out markers take a fee-paying student off the bus — so a
+    // value the rule does not recognise is silently inert. The student then
+    // sits in whatever state their fee columns imply, which for an opted-out
+    // student means still riding.
+    //
+    // Bulk edits are how this happens. A find-and-replace without "match
+    // entire cell contents" turns an already-correct 'Auto Enrolled' into
+    // 'Auto Enrolleded', and nothing else in the system would ever mention it.
+    if (enrol) {
+      // Old spellings count as known: ENROL_ALIASES migrates them on the next
+      // ingest, so flagging them would be noise that resolves itself.
+      var known = (cfg.ENROL_TYPES || [])
+        .concat((cfg.ENROL_ALIASES || []).map(function (a) { return a.from; }))
+        .map(normalize_);
+      var unknown = enrolTokens_(enrol).filter(function (t) {
+        return known.indexOf(normalize_(t)) === -1;
+      });
+      // A badge number in here is already reported above, with a better message.
+      if (unknown.length && !isPlausibleBadgeId_(enrol, cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS)) {
+        add(id, DQ_ISSUES.UNKNOWN_ENROL_TYPE, 'review',
+          where + ': EnrolType holds ' + unknown.map(function (u) {
+            return '"' + u + '"';
+          }).join(', ') + ', which is not one of ' + (cfg.ENROL_TYPES || []).join(' | ') +
+          '. The activation rule cannot act on it, so this row is decided by its ' +
+          'fee columns alone.');
+      }
     }
 
     // --- Badge sanity ---

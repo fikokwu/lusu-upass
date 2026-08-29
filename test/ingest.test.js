@@ -10,12 +10,15 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { loadScope, fakeSheet, MASTER_HEADERS } = require('./_harness');
+const { loadScope, fakeSheet, MASTER_HEADERS, defaultStubs } = require('./_harness');
 
-const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Ingest.gs'];
+// Activation.gs comes along because the ingest now derives EnrolType from the
+// levy, and deriveEnrolType_ lives beside the rule that reads it.
+const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs',
+               'src/Activation.gs', 'src/Ingest.gs'];
 const EXPOSE = [
-  'isIngestableTab_', 'looksLikeCsvColumn_', 'computeIngestPlan_', 'describeIngestPlan_',
-  'assertSourceIsNotMaster_', 'findAbsentFromSource_',
+  'isIngestableTab_', 'tabEligibility_', 'looksLikeCsvColumn_', 'computeIngestPlan_', 'describeIngestPlan_',
+  'assertSourceIsNotMaster_', 'findAbsentFromSource_', 'deriveEnrolType_',
   'readObjects_', 'CONFIG_', 'field_', 'normalize_', 'normalizeStudentId_'
 ];
 const load = () => loadScope(FILES, EXPOSE);
@@ -52,14 +55,27 @@ test('a tab can be excluded by sheet ID even after being renamed', () => {
   const S = load();
   // The scratch/pimid paste tab holds several conflicting schemas, so it is
   // excluded by ID -- names get renamed, IDs do not.
-  const cfg = Object.assign({}, S.CONFIG_(), { EXCLUDE_SHEET_IDS: [12345] });
+  const cfg = Object.assign({}, S.CONFIG_(), { EXCLUDE_SHEET_IDS: [12345], INGEST_ACADEMIC_YEAR: '' });
   assert.strictEqual(S.isIngestableTab_('Anything At All', 12345, cfg), false);
   assert.strictEqual(S.isIngestableTab_('Week 1', 999, cfg), true);
 });
 
-test('a normal weekly tab is ingestable', () => {
+test('a normal weekly tab of the current academic year is ingestable', () => {
   const S = load();
-  assert.strictEqual(S.isIngestableTab_('Week of Sept 8', 42, S.CONFIG_()), true);
+  const today = new Date('2026-08-29T12:00:00Z');
+  assert.strictEqual(S.isIngestableTab_('Week of Sept 8 2026', 42, S.CONFIG_(), false, today), true);
+});
+
+test('a tab with no year in its name is excluded, not waved through', () => {
+  const S = load();
+  // The window is judged from the NAME, so a name that does not carry a year
+  // cannot be placed in one. Including it "to be safe" is backwards: an
+  // undateable tab is exactly the one most likely to predate any convention.
+  // This is loud rather than quiet -- listSourceTabs_ throws when nothing is
+  // eligible, and listIngestTabs() prints the reason per tab.
+  const e = S.tabEligibility_('Week 12', 42, S.CONFIG_(), false, new Date('2026-08-29'));
+  assert.strictEqual(e.ingest, false);
+  assert.match(e.reason, /no academic year in the name/);
 });
 
 test('the registrar source may not be the master workbook', () => {
@@ -414,4 +430,295 @@ test('describeIngestPlan_ surfaces the absent count', () => {
   const S = load();
   const p = plan(S, [], [masterRow({ id: '2348' })]);
   assert.match(S.describeIngestPlan_(p), /active but absent from source 1/);
+});
+
+// --- The source overrides the master --------------------------------------
+//
+// The legacy ingest was add-only: a returning student was counted as a
+// duplicate and skipped, so every change after the first sighting was lost.
+// These cases pin the corrected behaviour, and the one place it is refused.
+
+test('a status change from F to P is applied, and so is P back to F', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+
+  const fullToPart = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'P', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '35519']
+    ]),
+    cfg
+  );
+  assert.deepStrictEqual(fullToPart.toUpdate[0].changes,
+    [{ column: 'Status', from: 'F', to: 'P' }]);
+
+  const partToFull = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'P', 'TBAY', 'UG', '', '', '', '35519']
+    ]),
+    cfg
+  );
+  assert.deepStrictEqual(partToFull.toUpdate[0].changes,
+    [{ column: 'Status', from: 'P', to: 'F' }]);
+});
+
+test('a changed charge is both an update and a price stamp', () => {
+  const S = load();
+  // $282 (2025-26) -> $316 (2026-27 full year). The rule is "not zero", so the
+  // activation outcome does not move -- but the master must still show what
+  // Colleague actually charged, or the counter is quoting a stale figure.
+  const plan = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '35519']
+    ]),
+    S.CONFIG_()
+  );
+  assert.deepStrictEqual(plan.toUpdate[0].changes,
+    [{ column: 'SLBUS', from: 'CA$282.00', to: 'CA$316.00' }]);
+  assert.deepStrictEqual(plan.priceStamps[0].values, { SLBUS: 'CA$316.00' });
+});
+
+test('a charge dropping to zero is applied — the source owns the fee', () => {
+  const S = load();
+  const plan = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '35519']
+    ]),
+    S.CONFIG_()
+  );
+  assert.deepStrictEqual(plan.priceStamps[0].values, { SLBUS: 'CA$0.00' });
+  assert.strictEqual(plan.keptOverBlank.length, 0, 'a real zero is a value, not a blank');
+});
+
+test('a blank source cell never clears a populated master cell', () => {
+  const S = load();
+  // Campus is the one that costs a seat: blanked, the student becomes
+  // CAMPUS_BLANK and drops out of the export at the next PIM pull. A blank cell
+  // in one weekly file must not be able to do that.
+  const plan = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', '', '', '', '', '']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '35519']
+    ]),
+    S.CONFIG_()
+  );
+
+  assert.deepStrictEqual(plan.toUpdate, [], 'nothing may be written from blanks');
+  assert.deepStrictEqual(plan.priceStamps, [], 'a blank fee cell must not zero a paid student');
+
+  const kept = plan.keptOverBlank[0].fields.map((f) => f.column).sort();
+  assert.deepStrictEqual(kept, ['Campus', 'Level', 'SLBUO', 'SLBUS', 'Status']);
+  assert.strictEqual(plan.unchanged, 1, 'kept blanks are not counted as churn');
+});
+
+test('a blank master cell is still filled in from the source', () => {
+  const S = load();
+  // The guard is one-directional. Filling a gap is exactly what the ingest is
+  // for; only clearing a value is refused.
+  const plan = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', '', 'UG', '', '', '', '35519']
+    ]),
+    S.CONFIG_()
+  );
+  assert.deepStrictEqual(plan.toUpdate[0].changes,
+    [{ column: 'Campus', from: '', to: 'TBAY' }]);
+  assert.deepStrictEqual(plan.keptOverBlank, []);
+});
+
+test('the join key is never rewritten, even when the source pads it', () => {
+  const S = load();
+  const plan = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['0002348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '35519']
+    ]),
+    S.CONFIG_()
+  );
+  assert.strictEqual(plan.unchanged, 1);
+  assert.deepStrictEqual(plan.toUpdate, []);
+});
+
+test('runIngest refuses at the interlock, before it reads the workbook', () => {
+  const S = loadScope(FILES,
+    EXPOSE.concat(['runIngest', 'setMasterWrite: function (v) { MASTER_WRITE_ENABLED = v; }']),
+    Object.assign(defaultStubs(), {
+      PropertiesService: {
+        getScriptProperties: () => ({
+          getProperties: () => ({ MASTER_SPREADSHEET_ID: 'm', SOURCE_SPREADSHEET_ID: 's' })
+        })
+      }
+    }));
+  S.setMasterWrite(false);
+  // SpreadsheetApp.openById throws in the harness, so reaching a spreadsheet at
+  // all would produce a DIFFERENT error. Getting BLOCKED proves the interlock
+  // is checked before anything is read -- a blocked run must say so straight
+  // away rather than after chewing through a year of weekly tabs.
+  assert.throws(() => S.runIngest(), /BLOCKED/);
+});
+
+test('runIngest is still blocked when the write target is a different sheet', () => {
+  const S = loadScope(FILES,
+    EXPOSE.concat(['runIngest',
+      'setMasterWrite: function (v) { MASTER_WRITE_ENABLED = v; }',
+      'setWriteTarget: function (v) { WRITE_TARGET_SPREADSHEET_ID = v; }']),
+    Object.assign(defaultStubs(), {
+      PropertiesService: {
+        getScriptProperties: () => ({
+          getProperties: () => ({ MASTER_SPREADSHEET_ID: 'production', SOURCE_SPREADSHEET_ID: 's' })
+        })
+      }
+    }));
+  S.setMasterWrite(true);
+  S.setWriteTarget('the-copy');
+  // Repointing MASTER_SPREADSHEET_ID at production must not inherit the
+  // authorisation granted for the copy. This is the write path that would
+  // rewrite ~10,000 master rows, so it is the one that most needs the check.
+  assert.throws(() => S.runIngest(), /BLOCKED/);
+});
+
+// --- which tabs are even eligible -----------------------------------------
+//
+// The workbook accumulates a tab per week and never loses one, so "every tab
+// that parses" eventually means "every student ever enrolled, at whatever fee
+// they were charged at the time". These are the two rules that stop that.
+
+test('a hidden tab is an archive and is not ingested', () => {
+  const S = load();
+  const cfg = Object.assign({}, S.CONFIG_(), { INGEST_ACADEMIC_YEAR: '' });
+  // Hiding a tab is the only signal a spreadsheet gives for "this is done with".
+  assert.strictEqual(S.isIngestableTab_('Week 3 2025', 11, cfg, true), false);
+  assert.strictEqual(S.isIngestableTab_('Week 3 2025', 11, cfg, false), true);
+  assert.match(S.tabEligibility_('Week 3 2025', 11, cfg, true).reason, /hidden/);
+});
+
+test('INGEST_INCLUDE_HIDDEN turns the archive back on, wholesale', () => {
+  const S = load();
+  const cfg = Object.assign({}, S.CONFIG_(), { INGEST_INCLUDE_HIDDEN: true, INGEST_ACADEMIC_YEAR: '' });
+  assert.strictEqual(S.isIngestableTab_('Week 3 2025', 11, cfg, true), true);
+});
+
+test('INGEST_TAB_PATTERN pins the academic year', () => {
+  const S = load();
+  const cfg = Object.assign({}, S.CONFIG_(), { INGEST_TAB_PATTERN: '2026', INGEST_ACADEMIC_YEAR: '' });
+  assert.strictEqual(S.isIngestableTab_('Winter 2026 W3', 11, cfg, false), true);
+  assert.strictEqual(S.isIngestableTab_('Winter 2025 W3', 12, cfg, false), false);
+  assert.match(S.tabEligibility_('Winter 2025 W3', 12, cfg, false).reason,
+    /does not match INGEST_TAB_PATTERN/);
+});
+
+test('an empty pattern filters nothing', () => {
+  const S = load();
+  // The default has to be inert, or setting up the project changes behaviour
+  // before anybody has looked at the tab names.
+  const cfg = Object.assign({}, S.CONFIG_(), { INGEST_ACADEMIC_YEAR: '' });
+  assert.strictEqual(S.isIngestableTab_('anything at all', 11, cfg, false), true);
+});
+
+test('a malformed pattern throws rather than matching everything', () => {
+  const S = load();
+  // Degrading to "match everything" would let a year of archived tabs back in
+  // on the strength of a typo.
+  const cfg = Object.assign({}, S.CONFIG_(), { INGEST_TAB_PATTERN: '2026(', INGEST_ACADEMIC_YEAR: '' });
+  assert.throws(() => S.isIngestableTab_('Winter 2026 W3', 11, cfg, false),
+    /not a valid regular expression/);
+});
+
+test('the exclusion rules still win over a matching pattern', () => {
+  const S = load();
+  const cfg = Object.assign({}, S.CONFIG_(), { INGEST_TAB_PATTERN: '.', INGEST_ACADEMIC_YEAR: '' });
+  // A pattern loose enough to match everything must not re-admit the master.
+  assert.strictEqual(S.isIngestableTab_(cfg.MASTER_SHEET_NAME, 11, cfg, false), false);
+  assert.strictEqual(S.isIngestableTab_('BadgeFeed', 12, cfg, false), false);
+});
+
+// --- EnrolType follows the levy, without erasing anybody's decision -------
+
+test('the ingest stamps EnrolType from SLBUS', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  const plan = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '35519']
+    ]),
+    cfg
+  );
+  assert.deepStrictEqual(plan.enrolStamps.map((e) => [e.from, e.to]), [['', 'Auto Enrolled']]);
+});
+
+test('a student the registrar charges nothing becomes Not Enrolled', () => {
+  const S = load();
+  const plan = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', 'Auto Enrolled', '', '', '35519']
+    ]),
+    S.CONFIG_()
+  );
+  assert.deepStrictEqual(plan.enrolStamps.map((e) => e.to), ['Not Enrolled']);
+});
+
+test('the ingest never revives an approved opt-out', () => {
+  const S = load();
+  // The refund happens in tuition, so SLBUS is still CA$316 and is stamped back
+  // every single run. Without the guard in deriveEnrolType_ this row would be
+  // rewritten to the auto-enrolled value and the student put back on the bus,
+  // silently, the run after they opted out.
+  const plan = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG',
+       'Auto Enrolled, Opt-Out Fee Refunded', '', '', '35519']
+    ]),
+    S.CONFIG_()
+  );
+  assert.deepStrictEqual(plan.enrolStamps, []);
+});
+
+test('the rename reaches an opt-out row without disturbing the marker', () => {
+  const S = load();
+  const plan = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG',
+       'Auto Enrol, Opt-Out Fee Refunded', '', '', '35519']
+    ]),
+    S.CONFIG_()
+  );
+  assert.deepStrictEqual(plan.enrolStamps.map((e) => e.to),
+    ['Auto Enrolled, Opt-Out Fee Refunded']);
+});
+
+test('a counter opt-in survives an ingest that charges them nothing', () => {
+  const S = load();
+  // The student paid at the desk precisely BECAUSE the registrar charges them
+  // nothing, so the levy is zero on every run. Stamping 'Not Enrolled' over it
+  // would erase the record of the payment.
+  const plan = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['2348', 'A', 'B', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    rowsFrom(S, MASTER_HEADERS, [
+      ['2348', 'A', 'B', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG', 'Opt-in', 'CA$316.00', '', '35519']
+    ]),
+    S.CONFIG_()
+  );
+  assert.deepStrictEqual(plan.enrolStamps, []);
+});
+
+test('a new student arrives with their enrolment type already set', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  const charged = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['9001', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    [], cfg);
+  assert.strictEqual(charged.toAdd[0]['EnrolType'], 'Auto Enrolled');
+
+  const uncharged = S.computeIngestPlan_(
+    rowsFrom(S, SOURCE_HEADERS, [['9002', 'A', 'B', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG']]),
+    [], cfg);
+  assert.strictEqual(uncharged.toAdd[0]['EnrolType'], 'Not Enrolled');
 });

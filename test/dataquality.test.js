@@ -11,7 +11,10 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { loadScope, fakeSheet, MASTER_HEADERS } = require('./_harness');
 
-const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/DataQuality.gs'];
+// Activation.gs for enrolTokens_ — the EnrolType check splits a cell the same
+// way the activation rule does, so both must agree on what a token is.
+const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs',
+               'src/Activation.gs', 'src/DataQuality.gs'];
 const EXPOSE = [
   'scanRows_', 'summariseIssues_', 'DQ_ISSUES', 'DQ_HEADERS',
   'readObjects_', 'CONFIG_', 'field_', 'normalizeStudentId_'
@@ -180,4 +183,48 @@ test('scanning is read-only — it returns findings and mutates nothing', () => 
   const sheet = fakeSheet('UPass_Master_list', [MASTER_HEADERS, ...rows]);
   S.scanRows_(S.readObjects_(sheet, ['Student ID']).rows, S.CONFIG_());
   assert.strictEqual(JSON.stringify(rows), before, 'source rows must be untouched');
+});
+
+// --- EnrolType values nothing recognises ----------------------------------
+
+const enrolRow = (v) =>
+  ['500', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', v, '', '', '35519'];
+
+test('an unrecognised EnrolType is reported, not ignored', () => {
+  // A bulk find-and-replace without "match entire cell contents" turns an
+  // already-correct 'Auto Enrolled' into 'Auto Enrolleded'. Nothing else in the
+  // system would ever mention it -- the rule simply would not match, and the
+  // row would be decided by its fee columns alone, which for an opted-out
+  // student means still riding.
+  const { issues } = scan([enrolRow('Auto Enrolleded')]);
+  const found = issuesOfType(issues, 'UNKNOWN_ENROL_TYPE');
+  assert.strictEqual(found.length, 1);
+  assert.match(found[0].Detail, /Auto Enrolleded/);
+});
+
+test('every value in the sheet dropdown passes the check', () => {
+  const { S } = scan([]);
+  S.CONFIG_().ENROL_TYPES.forEach((v) => {
+    assert.deepStrictEqual(issuesOfType(scan([enrolRow(v)]).issues, 'UNKNOWN_ENROL_TYPE'), [],
+      `${v} is in the dropdown and must not be flagged`);
+  });
+});
+
+test('an old spelling is known, not unknown', () => {
+  // ENROL_ALIASES migrates it on the next ingest, so flagging it would be
+  // noise that resolves itself.
+  assert.deepStrictEqual(
+    issuesOfType(scan([enrolRow('Auto Enrol')]).issues, 'UNKNOWN_ENROL_TYPE'), []);
+});
+
+test('a multi-value cell is checked token by token', () => {
+  assert.deepStrictEqual(
+    issuesOfType(scan([enrolRow('Auto Enrolled, Opt-Out Fee Refunded')]).issues,
+      'UNKNOWN_ENROL_TYPE'), []);
+
+  const found = issuesOfType(scan([enrolRow('Auto Enrolled, Refunded')]).issues,
+    'UNKNOWN_ENROL_TYPE');
+  assert.strictEqual(found.length, 1);
+  assert.match(found[0].Detail, /"Refunded"/);
+  assert.doesNotMatch(found[0].Detail, /"Auto Enrolled"/);
 });

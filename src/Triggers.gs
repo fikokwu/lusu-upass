@@ -17,7 +17,13 @@ var PIPELINE_HOUR = 6;
 /** Read-only jobs, in working hours so a person is there to read them. */
 var DAILY_JOBS = [
   { handler: 'runDataQualityScan',      hour: 7 },
-  { handler: 'checkBadgeFeedFreshness', hour: 10 }
+  { handler: 'checkBadgeFeedFreshness', hour: 10 },
+  // Alarms when the opt-in grace period has ended and the reset has not been
+  // run. It never acts -- runOptInReset() is typed by a person with the row
+  // count in their hand. Without this the failure is pure silence: the grace
+  // simply never ends, last year's opt-ins keep riding, and nothing reports a
+  // problem.
+  { handler: 'checkOptInReset',         hour: 11 }
 ];
 
 /** Every handler this file installs. Anything else found is left alone. */

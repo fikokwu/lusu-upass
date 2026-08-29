@@ -39,11 +39,13 @@ src/
   Util.gs         pure helpers, no Apps Script APIs (unit-tested under node)
   Config.gs       Script Properties + MASTER_WRITE_ENABLED interlock
   Sheets.gs       header-name column binding, assertWritable_, locking
-  Ingest.gs       registrar weekly tabs -> master (plans only, pre-cutover)
+  Ingest.gs       registrar weekly tabs -> master (preview, and the apply path)
   DataQuality.gs  read-only scan for drift that would silently exclude someone
   Activation.gs   badge matching + the activation engine
   Inbox.gs        the card office badge feed, read from email
   Export.gs       token builder, circuit breaker, legacy-diff gate, transmission
+  OptIn.gs        opt-in / opt-out recorded at the counter
+  Rollover.gs     the annual opt-in grace period and its reset
   Triggers.gs     the scheduled pipeline and its installer
   WebApp.gs       the single doGet; routes to the staff or student page
   StaffApp.gs     staff web app — server side
@@ -58,6 +60,8 @@ test/
   activation.test.js  the rule, row collisions, transitions, orphan guard
   inbox.test.js       CSV parsing, sender authentication, the feed overlay
   export.test.js      tokens, the Phase 5 diff gate, the circuit breaker
+  optin.test.js       the guards a hand-edited cell does not have
+  rollover.test.js    the grace-period date guard and what a clear preserves
   staffapp.test.js    fail-closed auth, lookup, the assignment guard
   studentapp.test.js  identity, what a student is told, the publication gate
 infra/
@@ -244,38 +248,273 @@ would search the wrong inbox, find nothing, and report success forever — so
 the wrong account. Install the triggers signed in as `VPFIN@LUSU.ca`, which is
 a role account and survives staff turnover.
 
-## Nobody ages out
+## The academic year
 
-**Graduated students are not currently handled anywhere.**
+**August starts it.** Aug 2026 through Jul 2027 — fall, winter, spring and
+summer — is one academic year, named `2026`. `INGEST_ACADEMIC_YEAR` defaults to
+`'current'`, which computes that from today and **rolls over on 1 August by
+itself**. A hardcoded `2026` would keep working until next August and then
+silently ingest last year's tabs forever, reporting success the whole time.
+
+The year is read from the tab's **name**, not its position — "most recent by
+workbook order" is an assumption about how the registrar appends, and a
+reordered or inserted tab breaks it with no symptom. Three shapes are
+understood, most specific first: an explicit date (`2026-09-14`), a season
+(`Fall 2026` → 2026, `Winter 2027` → 2026), or a month name (`Aug 2026 W2`).
+
+A **bare year** (`2026 W3`) is ambiguous and says so: a workbook for 2026-27
+legitimately names tabs both `2026` and `2027`, so a bare year is accepted for
+either adjoining year. A name with **no year at all** belongs to no academic
+year and is excluded — not waved through. Including it "to be safe" is
+backwards; an undateable tab is the one most likely to predate any convention.
+
+If the registrar does not put years in their tab names at all, set
+`INGEST_ACADEMIC_YEAR` to `''` and use `INGEST_TAB_PATTERN` instead.
+`listSourceTabs_()` throws rather than returning empty, so this is a loud
+failure on the first run, not a quiet one.
+
+## Nobody ages out — until now
 
 `computeIngestPlan_()` iterates the *source*, so a master row whose student is
-absent from the weekly Colleague tab is never visited — not updated, and,
+absent from the weekly Colleague tab is never visited: not updated, and,
 because the price stamp lives inside that loop, never zeroed either. A graduate
 keeps last term's `SLBUS`, keeps their `UPASSID`, keeps `Campus = TBAY`, and
-stays active indefinitely. `Optin Fee` is worse: it is deliberately never
-stamped, so a counter opt-in persists by design. Nothing else in the system
-ages a row out.
+would ride indefinitely. `advanceAbsenceStreaksFromCurrent_()` is the only
+thing in the system that ages a row out.
 
-How bad this is depends on a fact nobody has confirmed: if the weekly tab is a
-full roster carrying former students at `$0`, the existing price stamp already
-handles them. If it holds only currently-enrolled students, they are still
-riding. `findAbsentFromSource_()` reports master rows that would export but
-that the registrar no longer sends, as `ABSENT_FROM_SOURCE` in `IngestPreview`
-— **run the preview and read that count; it is what answers the question.**
+**It marks; it does not delete.** Deleting the row would destroy the counter's
+opt-in record and the card-replacement history, break every row number in
+flight, and trip `STUDENT_ROW_MISSING` — which this codebase treats as the
+signature of an ingest having wiped rows, i.e. as an alarm rather than as
+routine. A returning student's mark clears itself the moment the registrar
+sends them again.
 
-Absence is judged against the **most recent tab(s) only** — `INGEST_CURRENT_TABS`,
-default 1 — and the tabs actually used are named in the run summary, because
-"most recent by workbook position" is an assumption about how the registrar
-appends and needs to be verifiable at a glance. A union across every tab cannot
-identify a graduate at all: a workbook holding a year of weekly tabs contains
-everyone who was ever enrolled, so anyone who left still appears somewhere.
-Only tabs that actually yielded student IDs can testify, so a tab that failed
-to parse never makes the roster look departed.
+A **streak**, never a single observation: `STALE_ROW_INGESTS` (default 3)
+consecutive ingests missing from the registrar's current file. One truncated or
+partially uploaded weekly file would otherwise condemn a roster in one run, and
+being wrong here means taking a paid-up student off the bus. A student the
+source *did* send has their streak cleared outright rather than decremented —
+they are demonstrably current, and a decaying counter would let somebody who
+missed two files months apart accumulate their way to being marked gone.
 
-It stays report-only. Acting on it automatically needs a streak
-(`STALE_ROW_INGESTS`) and a reason code of its own, distinct from
-`NO_QUALIFYING_FEE`: "you graduated" and "you did not pay" send a student to
-different places.
+Streaks live in `AbsenceStreak` and are advanced by `runIngest()` only, judged
+against the most recent eligible tab(s) — never a union across the workbook,
+which contains everyone who was ever enrolled and so can never identify a
+graduate. They are advanced once per *run*, not once per tab: three tabs
+applied in one sitting is one observation of who the registrar is sending now.
+
+Past the threshold, `applyNotCurrentOverlay_()` marks the row and
+`activationDecision_()` adds `NOT_CURRENT_STUDENT` — its own code, never folded
+into `NO_QUALIFYING_FEE`. "You graduated" and "you did not pay" send a student
+to different places, and one of those places is the Registrar rather than our
+counter. The student page says *"Your student record is not currently active
+with the Registrar"* and never *"you have graduated"*: we infer this from the
+registrar's file having stopped listing them, which is not the same as knowing
+why, and telling an enrolled student they are not enrolled is the worse error.
+
+## EnrolType is an activation input, not a label
+
+The column holds six values: `Auto Enrol`, `Opt-in`, `HUM101`, `Staff`,
+`Fee Removed`, `Opt-Out Fee Refunded`. Two of them decide who rides.
+
+A student charged through **tuition** is `Auto Enrol` — `SLBUS` is non-zero and
+they ride automatically. Some of them request an opt-out under the current
+policy and are approved; they are refunded and **must not ride** unless they
+later pay at the office.
+
+Here is why that cannot be expressed in the fee columns: **`SLBUS` belongs to
+the registrar**, and `REGISTRAR_PRICE_COLUMNS` stamps it back from the weekly
+file on *every* ingest. The counter cannot zero it — a write would be reverted
+within the week. So the marker in `EnrolType` is the only durable record of the
+decision, and `activationDecision_()` reads it. Treating that column as
+decoration leaves every refunded student riding for free.
+
+It also closes a hole the README has flagged since Phase 1: `isNonZeroFee_()`
+treats a **negative** amount as applied, so a refund posted as `-316` reads as
+"paid" from the fee columns alone. The marker is what stops it.
+
+`ENROL_OPTED_OUT` names the blocking values (`Opt-Out Fee Refunded`,
+`Fee Removed`), matched with `normalize_()` and as a substring, because the
+column carries several tokens at once — `Auto Enrol, Opt-Out Fee Refunded`.
+
+`ENROL_FEE_EXEMPT` names the values that ride with **no fee in either column**:
+`Staff`, `HUM101` and `IAP`. They are on the bus by entitlement rather than by
+payment, so only the fee test is skipped — a card and a Thunder Bay campus are
+still required, and a test pins that.
+
+### The registrar's levy sets the enrolment type
+
+`SLBUS != 0` means the registrar charged them, so the row is `Auto Enrolled`;
+nothing charged means `Not Enrolled`. The ingest keeps the column in step on
+every run, so it means something on every row rather than only on rows somebody
+has touched, and a new student arrives with it already set.
+
+**`ENROL_DERIVED_VALUES` is the guard that matters most.** Only the
+auto-enrolled and not-enrolled values are ever overwritten; `deriveEnrolType_()`
+returns `null` for anything else, looking at each token in the cell rather than
+the whole string.
+
+Without it the ingest would silently undo every approved opt-out. Those students
+were refunded **through tuition**, so `SLBUS` is still non-zero and is stamped
+back from the weekly file on *every single run* — a naive "levy → Auto Enrol"
+would rewrite `Auto Enrol, Opt-Out Fee Refunded` back to `Auto Enrol` and put
+them on the bus again the run after they opted out. The same guard protects a
+counter `Opt-in` (whose levy is zero precisely because they paid at the desk)
+and the three entitlements.
+
+### Renaming a value
+
+*enrolled* takes the double L — standard in Canadian and British English for
+the inflected form (*enrol* → *enrolled*, though the noun stays *enrolment* with
+one). The sheet's original `Auto Enrol` is migrated to `Auto Enrolled` rather
+than left to drift beside the new spelling.
+
+`ENROL_ALIASES` maps old spellings to new, token by token, and the rename
+happens as a side effect of the ordinary weekly ingest — no migration script for
+anyone to remember. It reaches cells the derivation itself will not touch:
+`Auto Enrol, Opt-Out Fee Refunded` is a human decision and stays one, but the
+stale token in it is still corrected while the opt-out marker beside it is left
+exactly where it is. Only whole tokens match, so a future `Auto Enrol Pending`
+would not be mangled.
+
+**Leave the old entry in `ENROL_ALIASES` and in `ENROL_DERIVED_VALUES`
+permanently.** Removing either once the sheet looks clean strands any row that
+was hidden, filtered out, or pasted back from a stale copy after the rename —
+and dropping it from `ENROL_DERIVED_VALUES` is worse, because those rows then
+read as human decisions the ingest must not touch, and stay on the old spelling
+for good.
+
+**The column is a dropdown.** Add `Auto Enrolled` to its data-validation list
+*before* the next ingest, or every renamed cell is flagged invalid — and if the
+rule rejects rather than warns, the write fails outright.
+
+### Opting out does two different things under one name
+
+- **Tuition-charged** (`SLBUS` non-zero): `SLBUS` is never written. The
+  approved opt-out is recorded in `EnrolType`, and only the named value is
+  added — `Auto Enrol` survives, because the record that they are
+  tuition-charged is still true. The staff page says the levy will not change,
+  since staff would otherwise watch the number stay put and conclude the
+  opt-out failed.
+- **Counter opt-in** (`Optin Fee` non-zero): we own that column, so it is
+  zeroed and the `Opt-in` marker removed.
+- **Both**: both.
+
+### Paying at the office is the way back
+
+Recording an opt-in **lifts the opt-out** in the same action —
+`stripEnrolValues_()` removes only the opt-out value and leaves the rest of the
+cell. Without that, a student's own history would refuse the payment they just
+made, and the row would read as opted-out and paid at once.
+
+## There is no activate switch
+
+Activation is **computed** — `fee != 0 && badge && Campus === 'TBAY'` — and
+every decision carries a reason. A boolean staff can flip has no reason
+attached, and the next `runActivation()` either reverts it or silently outranks
+the rule. That is precisely the legacy system's failure mode, where activation
+was computed inline in the export loop and a student who fell out left no
+record at all.
+
+**Recording the payment is how a student is activated.** The fee goes non-zero,
+the rule sees it, and the reason they are active is the true one rather than
+one somebody asserted. Read backwards, the same control is how they come off.
+
+### Why this is not a spreadsheet edit
+
+Editing `Optin Fee` by hand needs edit access to the master, which is the same
+access as `SLBUS`, `Campus` and `UPASSID` — that is how a number gets typed
+into `SLBUS` to make somebody active, the exact thing the registrar price stamp
+exists to overwrite. It is also where the currency mess came from: the live
+sheet holds `'CA$282.00'`, `' CA$ 282.00 '` and one bare `'282'`, and
+`' CA$ 282.00 ' > 0` is `false`.
+
+`OptIn.gs` gives four things a cell cannot:
+
+- **One format.** `parseMoney_()` validates whatever was typed and the cell is
+  written as `CA$316.00` every time.
+- **An author and a date.** Who took the money, when, how, against what
+  receipt. "I paid at the desk in September" has nothing to check it against
+  otherwise.
+- **An academic year** — which the 15 September reset needs; see below.
+- **Guards.** A zero or unparseable amount is refused and points at opt-out; a
+  negative one is a refund and must go through opt-out so the reason is
+  captured; a fat-fingered `28200` is caught by `OPTIN_MAX_AMOUNT`. That
+  ceiling is an *input* guard, never the eligibility rule — that stays "not
+  zero, whatever it was worth", because rates change yearly.
+
+An opt-out requires a **reason**. It is the one counter action whose whole
+effect is removing somebody's transport, and a bare deactivation is
+unanswerable the moment anyone asks why. A student riding on `SLBUS` **can** be opted
+out — see above; the marker does it, not the fee.
+
+The marker this writes (`OPTIN_MARKER_TEXT`) must be matched by
+`OPTIN_MARKER_PATTERN`, and a test asserts the round trip. If they disagree the
+September reset zeroes the fee and leaves the marker behind, which reads as
+"opted in but never paid" — worse than either state alone.
+
+## The opt-in grace period ends on 15 September
+
+Last year's opt-in keeps working into the new academic year, so nobody is
+refused at a farebox in the first weeks of September over a charge the
+registrar has not applied yet. **The grace period needs no code** — the old
+value is simply still in the cell, and the date guard *is* the grace period.
+What needs code is ending it.
+
+On 15 September `runOptInReset()` sets `Optin Fee` to zero and strips the
+opt-in marker from `EnrolType`, so from then on only a fee applied for *this*
+year keeps somebody riding. `SLBUS` is never touched: it is the registrar's
+levy, stamped from the weekly file on every ingest, so zeroing it here would be
+overwritten within the week — and in the meantime it takes a fully paid-up
+student off the bus.
+
+This is the most destructive path in the system. It clears the **only** record
+that a student paid at the LUSU counter — no registrar file has ever heard of
+`Optin Fee`, so no ingest can put it back. Hence:
+
+- **Never automatic.** `checkOptInReset()` runs daily and alarms when the reset
+  is due and has not been run; a person runs the reset. Without that alarm the
+  failure is pure silence — the grace simply never ends, last year's opt-ins
+  keep riding, and the system looks healthy right up until an auditor asks.
+- **Preview, then type the number.** `runOptInReset()` with no argument reports
+  the count and writes nothing; `runOptInReset(<count>)` applies it. Same shape
+  as `approveBlockedExport()`, for the same reason. A count that no longer
+  matches means the sheet moved and the run is refused.
+- **The log goes down first.** Every cleared cell is written to `OptInResetLog`
+  with its old value *before* the master is touched and flushed. If that write
+  fails, nothing is cleared. It is the only way to answer "I paid in August,
+  why am I off the bus".
+- **Once per academic year**, enforced from that same log.
+- **A payment made during the grace period is spared.** The grace runs to 15
+  September, so a student can pay at the desk on 1 September for *this* year —
+  and their brand-new opt-in sits in the same cell as everybody's leftover with
+  nothing in the cell to tell them apart. `currentYearOptInIds_()` reads the
+  `OptInPayments` ledger and excludes them, using their *latest* action so
+  somebody who paid and then took a refund is not protected by their own
+  reversed payment. Without this the reset charges a student and takes them off
+  the bus a fortnight later, which is the worst thing this job can do.
+- **Late is still due.** If nobody runs it until October the grace has
+  over-run; skipping the year would leave every lapsed opt-in riding until the
+  following September.
+
+Expect the export circuit breaker to block the next build. That is correct and
+is the whole point of the breaker — a human approves the new count.
+
+## What the ingest still never touches
+
+`Optin Fee` is not stamped from the registrar — it exists only in the master,
+records an opt-in taken at the LUSU counter, and a Colleague file has never
+heard of it. It is aged out by the September reset above, not by an ingest.
+
+`findAbsentFromSource_()` still reports `ABSENT_FROM_SOURCE` in `IngestPreview`
+as a single observation, so a preview shows who *would* be aged out before any
+streak has accumulated. The streak in `AbsenceStreak` is the thing that acts.
+
+One fact still unconfirmed: whether the weekly tab is a full roster carrying
+former students at `$0`, or only currently-enrolled students. If it is a full
+roster the price stamp already zeroes graduates and the absence streaks will
+stay near-empty. **Run `runIngestPreview()` and read the `ABSENT_FROM_SOURCE`
+count; that is what answers it.**
 
 ## Scheduling
 
@@ -297,19 +536,108 @@ Two read-only jobs run in working hours so a person is there to read them:
 `runDataQualityScan` at 07:00 and `checkBadgeFeedFreshness` at 10:00.
 `runIngestPreview()` is run by hand — the registrar file is weekly, not daily.
 
-## The registrar owns the price
+## The source overrides the master
 
-Fee columns named in `REGISTRAR_PRICE_COLUMNS` (`SLBUS`, `SLBUO`) are stamped
-back from the weekly tab on **every** ingest, not only when the amount changes.
-The master's price cells are a mirror of Colleague; a stale figure from last
-year, or a number typed at the counter to make somebody active, is overwritten
-rather than preserved. Cells already byte-identical are skipped, so this costs
-no quota when nothing moved.
+The registrar is the authority on every column it sends. A student whose
+`Student Load` moves `F` → `P` (or `P` → `F`), whose `Campus` or `Level`
+changed, or whose `SLBUS` amount changed, has the master **corrected** — not
+left holding last term's value.
+
+The legacy ingest could not do this. Its `idSet` counted a returning student as
+a duplicate and skipped the row, so the master only ever grew and every change
+after a student's first sighting was lost. `computeIngestPlan_()` upserts, and
+reports only the fields that actually differ so a review of the plan shows real
+churn rather than a wall of no-ops.
+
+Fee columns named in `REGISTRAR_PRICE_COLUMNS` (`SLBUS`, `SLBUO`) go further
+and are stamped back on **every** ingest, not only when the amount changes. The
+master's price cells are a mirror of Colleague; a stale figure from last year,
+or a number typed at the counter to make somebody active, is overwritten rather
+than preserved. Cells already byte-identical are skipped, so this costs no
+quota when nothing moved.
 
 `Optin Fee` is deliberately **not** in that list. It records an opt-in taken at
 the LUSU counter, exists only in the master, and a registrar file has never
 heard of it — stamping it would wipe the record of a student who paid in person
 and take them off the bus.
+
+### A blank is the absence of a value, not a value
+
+The one thing the source cannot do is **clear** a populated master cell. A
+blank cell and "the registrar asserts this is now empty" are indistinguishable
+in a spreadsheet export, and the two readings have very different costs:
+blanking `Campus` alone moves a student to `CAMPUS_BLANK` and takes them off
+the bus at the next PIM pull, on the strength of one empty cell in one weekly
+file. Blanking `SLBUS` over `CA$282.00` makes a paid student
+`NO_QUALIFYING_FEE`.
+
+So blanks are kept and reported as `BLANK_KEPT`, in `IngestPreview` and in
+`IngestLog`, for a human who can see the file. The guard is one-directional:
+filling an *empty* master cell from the source is exactly what the ingest is
+for and is always applied. And a real zero still comes through — Colleague
+sends `0` / `CA$0.00` for a levy that was not applied, which is a value and is
+written.
+
+### Which tabs are even eligible
+
+The registrar workbook accumulates a tab per week and never loses one, so "every
+tab that parses" eventually means *every student ever enrolled, at whatever fee
+they were charged at the time*. Two rules stop that, both in `tabEligibility_()`:
+
+- **Hidden tabs are archives.** Hiding a tab is the only signal a spreadsheet
+  offers for "this is done with", and whoever hid last year's weekly tabs meant
+  exactly that. `INGEST_INCLUDE_HIDDEN` turns them back on wholesale; unhide the
+  one tab instead if you can.
+- **`INGEST_TAB_PATTERN`** pins the academic year — a regular expression matched
+  against the tab name. Empty by default, so it filters nothing until somebody
+  has actually looked at the names.
+
+A pattern that matches **nothing** is a loud error, not an empty run: an ingest
+that applies zero tabs reports success and changes nothing, which from the
+summary alone is indistinguishable from one that worked. A **malformed** pattern
+throws too, rather than degrading to "match everything" and letting a year of
+archived tabs back in on a typo. Exclusions (`EXCLUDE_TABS`, the master itself)
+still win over a matching pattern.
+
+**Run `listIngestTabs()` before setting the pattern.** It prints every tab in
+the workbook with its hidden state, whether it will run, whether it already has,
+and which rule excluded it. Guessing a pattern against names nobody has read is
+how you match nothing — or match last year.
+
+### Running it
+
+`runIngestPreview()` plans and writes nothing. `runIngest()` applies:
+
+```
+runIngest()                                  // every not-yet-applied tab, in workbook order
+runIngest({ only: 'Week 12' })               // one tab
+runIngest({ only: 'Week 12', force: true })  // re-apply one deliberately
+```
+
+It is **not** on the daily trigger — the registrar file is weekly, and an
+ingest that rewrites master rows should be run by someone who has just read the
+preview.
+
+Each weekly tab is applied once and recorded in `IngestedTabs` **by sheet ID**,
+not by name: a tab renamed after ingest would otherwise be applied twice,
+re-adding students and reverting whatever a later tab had already corrected.
+Tabs run in workbook order so a later tab's answer wins, and the master is
+re-read between tabs — applying tab N changes the rows tab N+1 is planned
+against, and a stale in-memory copy would re-append a student the previous tab
+just added.
+
+A tab that throws is **not** recorded as ingested, so fixing the file and
+re-running picks it up; later tabs still run, because one malformed weekly file
+must not hold back the rest of the term.
+
+One run applies at most `INGEST_MAX_TABS_PER_RUN` tabs (default 5). Apps Script
+kills a function at six minutes and each tab costs a full re-read of a
+~10,000-row master, so a first run over a term of weekly tabs would die
+part-way; the ledger makes stopping safe, and re-running continues from where it
+left off. **The cap is reported** — a run that quietly did five of thirty tabs
+and said "OK" reads exactly like a run that did all of them. `assertWritable_` is checked once, up
+front, so a blocked run says so immediately instead of reading the whole
+workbook first.
 
 ## Nothing sends by accident
 
@@ -361,6 +689,59 @@ things, in the order the counter needs them:
    script is still what PIM reads would send staff away believing a student was
    sorted when nothing had changed. There is no parallel write path to reconcile
    later: at cutover the same button starts working.
+
+**Reason codes carry plain English.** `NO_QUALIFYING_FEE` is precise, stable
+and greppable, and it is how a phone call about one student stays about one
+student — but at a service desk it reads as a verdict on the person rather than
+as a fixable state, and it tells a staff member nothing about what to do next.
+So `reasonText_()` gives every code a label and an action ("Bus fee not
+applied" / "No U-Pass levy or opt-in fee is on this account…"), and both are
+shown: the label as the chip, the code beside it. A code with no wording is
+echoed as itself rather than swallowed, and a test asserts every member of
+`INACTIVE_REASONS` has both — a code added and forgotten would otherwise reach
+a student as a bare token.
+
+### Two sources say what card a student holds
+
+The card office feed and the counter both answer that question, and they
+disagree exactly when it matters most: a student loses a card, staff issue a
+replacement at the desk, and the card office's file still carries yesterday's
+number. The overlay used to prefer the feed unconditionally, so a replacement
+assigned at the counter was reverted at the next activation run and the student
+was refused at the farebox holding a card a staff member had watched them
+receive.
+
+`mergeBadgeSources_()` resolves them: **most recent wins**. Not "the feed is
+authoritative" — it is authoritative about cards it has heard of, and one
+issued an hour ago is not among them. Not "the counter is authoritative"
+either, or the card office could never correct a number mis-keyed at the desk.
+A tie goes to the counter, because a tie means the same second and somebody
+physically had the card in their hand for one of those two records. An undated
+row loses to a dated one.
+
+Counter assignments live in their own `BadgeAssignments` tab rather than in
+`BadgeFeed`: `BadgeFeed` is the card office's record and has to stay a faithful
+copy of what they sent so it can be diffed against their file.
+
+### Replacements are counted now
+
+The master has always had a `Replacements` column and **nothing read or wrote
+it** — it was declared in `Config.gs` and used nowhere, so the number staff were
+being asked for was not being kept anywhere.
+
+The assign button now maintains it. Superseding a card that already worked is a
+replacement and increments the count; issuing a first card to somebody who had
+none is not. Re-recording the card a student already holds is refused outright
+rather than silently no-oping, because the write would bank a replacement that
+never happened and leave a ledger row that could later outrank the feed.
+
+The count answers "how many", which is what a fee or a limit turns on.
+`staffBadgeHistory()` answers "when, by whom, and what was the number before" —
+`BadgeAssignments` holds a timestamped row per assignment, and the Lookup tab
+shows it behind a link for any student with a non-zero count. The column is
+bound by name and **only written if it exists**, so a copy of the master made
+before the column was added still assigns cards rather than refusing at the
+counter over a bookkeeping figure.
 
 Two things worth knowing about it:
 
@@ -449,7 +830,8 @@ fails fast and by name when one is missing.
 ## Status
 
 - [x] Phase 0 — legacy archived and frozen, project scaffolded
-- [x] Phase 1 — foundation: helpers, ingest planner, data-quality scan
+- [x] Phase 1 — foundation: helpers, ingest planner + apply path, data-quality
+      scan
 - [x] Phase 2 — inbound. Registrar over SFTP (`infra/sftp-landing/`); card
       office by email (`Inbox.gs`), which removed the Cloud Run parser
 - [x] Phase 3 — badge matching + activation engine (state in our `Badges` tab;
@@ -480,6 +862,9 @@ Code-complete is not cutover. What is still needed, none of it code:
   `BADGE_FEED_SENDERS`.
 - A decision on **graduated students** — see *Nobody ages out*. Run
   `runIngestPreview()` and read the `ABSENT_FROM_SOURCE` count first.
+- A first real `runIngest()` **against the authorised copy**, with the preview
+  read beforehand and `IngestLog` read afterwards. The apply path is tested but
+  has not yet touched a spreadsheet.
 - A decision on **OAuth scopes vs. the student app** — see below.
 
 ### One thing worth deciding early

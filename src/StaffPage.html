@@ -49,6 +49,30 @@
   }
   .tag.ok { color: var(--ok); }
   .tag.bad { color: var(--bad); }
+  /* The reason CHIP is now plain English; the code rides along beside it in
+     monospace so the counter and a student can still name the same thing. */
+  .tag.reason { font-family: inherit; font-size: 12px; }
+  .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          font-size: 10px; color: var(--muted); margin-left: 5px; }
+  .actions { margin-top: 6px; }
+  .action { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+  .action b { color: var(--fg); font-weight: 600; }
+  .repl { color: var(--warn); }
+  .hist { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+  .hist div { margin-top: 2px; }
+  button.link { background: none; border: 0; padding: 0; font: inherit;
+                font-size: 12.5px; color: var(--accent); cursor: pointer;
+                text-decoration: underline; }
+  .explain { color: var(--muted); font-size: 13px; margin: 0 0 12px; max-width: 62ch; }
+  .money { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+  .moneyrow { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
+  .moneyrow input, .moneyrow select {
+    font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line);
+    border-radius: 6px; background: var(--bg); color: var(--fg);
+  }
+  .moneyrow button.go { padding: 6px 12px; font-size: 13px; }
+  .paid { color: var(--ok); font-size: 13px; font-weight: 600; }
+  .refused { color: var(--bad); font-size: 13px; font-weight: 600; }
   .state {
     border: 1px solid var(--line); border-left-width: 3px; border-radius: 6px;
     padding: 12px 14px; margin-bottom: 14px; background: var(--panel);
@@ -131,18 +155,87 @@ function studentRow(s, opts) {
 
   var name = (s.firstName + ' ' + s.lastName).trim() || '(no name on file)';
   left.appendChild(el('div', name, 'name'));
-  left.appendChild(el('div',
+
+  var meta = el('div', null, 'meta');
+  meta.appendChild(document.createTextNode(
     'ID ' + s.studentId + ' · row ' + s.row +
     ' · campus ' + (s.campus || '—') +
-    ' · badge ' + (s.badgeId || '—'), 'meta'));
+    ' · card ' + (s.badgeId || '—')));
+  // Only shown when it is non-zero. "0 replacements" on ten thousand rows is
+  // noise; "3 replacements" is the thing somebody is at the counter about.
+  if (s.replacements > 0) {
+    meta.appendChild(document.createTextNode(' · '));
+    meta.appendChild(el('span',
+      s.replacements + ' replacement' + (s.replacements === 1 ? '' : 's'), 'repl'));
+  }
+  left.appendChild(meta);
 
   var tags = el('div', null, 'reasons');
   if (s.active) {
-    tags.appendChild(el('span', 'ACTIVE', 'tag ok'));
+    tags.appendChild(el('span', 'Active — card works', 'tag ok'));
   } else {
-    s.reasons.forEach(function (r) { tags.appendChild(el('span', r, 'tag')); });
+    (s.reasonText || []).forEach(function (t) {
+      var chip = el('span', null, 'tag reason');
+      chip.appendChild(document.createTextNode(t.label));
+      // The code is kept, deliberately: it is short, stable and greppable, and
+      // it is how a phone call about one student stays about one student.
+      chip.appendChild(el('span', t.code, 'code'));
+      chip.title = t.code + ' — ' + t.action;
+      tags.appendChild(chip);
+    });
   }
   left.appendChild(tags);
+
+  // What to do next, spelled out. Shown in Lookup, where somebody is diagnosing
+  // one student, and not in the Worklist, where thirty identical paragraphs
+  // would bury the queue they are trying to work through.
+  if (opts && opts.explain && !s.active && (s.reasonText || []).length) {
+    var acts = el('div', null, 'actions');
+    s.reasonText.forEach(function (t) {
+      var line = el('div', null, 'action');
+      line.appendChild(el('b', t.label + ': '));
+      line.appendChild(document.createTextNode(t.action));
+      acts.appendChild(line);
+    });
+    left.appendChild(acts);
+  }
+
+  // Money. Shown only in Lookup, where somebody is dealing with one student:
+  // a payment control on every row of a 33-row queue is a mis-click waiting to
+  // happen, and the queue is for issuing cards, not taking money.
+  if (opts && opts.explain) {
+    left.appendChild(optInBox(s));
+  }
+
+  if (opts && opts.explain && s.replacements > 0) {
+    var histBox = el('div', null, 'hist');
+    var link = el('button', 'Show card history (' + s.replacements + ')', 'link');
+    link.onclick = function () {
+      link.disabled = true;
+      link.textContent = 'Loading…';
+      google.script.run.withSuccessHandler(function (h) {
+        clear(histBox);
+        if (!h.assignments.length) {
+          histBox.appendChild(el('div',
+            'No history recorded here. The count came from the master list, so ' +
+            'these replacements predate this app.'));
+          return;
+        }
+        h.assignments.forEach(function (a) {
+          histBox.appendChild(el('div',
+            a.assignedAt + ' · ' + (a.replacement ? 'replaced' : 'first card') + ' · ' +
+            (a.previousBadgeId || '—') + ' → ' + a.badgeId + ' · by ' + a.user));
+        });
+      }).withFailureHandler(function (e) {
+        link.disabled = false;
+        link.textContent = 'Show card history (' + s.replacements + ')';
+        showError(e);
+      }).staffBadgeHistory(s.studentId);
+    };
+    histBox.appendChild(link);
+    left.appendChild(histBox);
+  }
+
   wrap.appendChild(left);
 
   if (opts && opts.assign) {
@@ -170,6 +263,161 @@ function studentRow(s, opts) {
   return wrap;
 }
 
+/**
+ * Opt-in / opt-out for one student.
+ *
+ * There is deliberately no "activate" switch. Activation is computed from the
+ * rule and always carries a reason; recording the payment makes the student
+ * active for a reason that is TRUE, and the same control read backwards is how
+ * they come off again.
+ */
+function optInBox(s) {
+  var box = el('div', null, 'money');
+
+  if (s.enrolType) box.appendChild(el('div', 'Enrolment type: ' + s.enrolType, 'action'));
+  box.appendChild(entitlementControl(s));
+
+  // An OPTED-OUT student. The way back is paying at the office, so they get the
+  // opt-in controls even though a fee may still sit in their row.
+  if (s.optedOut) {
+    box.appendChild(el('div', 'Opted out — refunded, not entitled to ride', 'refused'));
+    box.appendChild(el('div',
+      'They can come back by paying the fee here. Recording it lifts the opt-out ' +
+      'and restores the pass the same day.', 'action'));
+    box.appendChild(optInControls(s, 'Record opt-in (lifts opt-out)'));
+    return box;
+  }
+
+  if (s.entitlement) {
+    box.appendChild(el('div', 'Rides on the ' + s.entitlement + ' entitlement — no fee required',
+      'paid'));
+    return box;
+  }
+
+  // ENTITLED: either the tuition levy or a counter payment. Both can be opted
+  // out of, but they do different things — see staffRecordOptOut.
+  if (s.optInFee > 0 || s.onRegistrarLevy) {
+    box.appendChild(el('div', s.onRegistrarLevy
+      ? 'Charged through tuition (SLBUS levy)'
+      : 'Opted in — CA$' + s.optInFee.toFixed(2) + ' on file', 'paid'));
+
+    if (s.onRegistrarLevy) {
+      // Saying this plainly matters: staff will otherwise expect the number in
+      // SLBUS to change and think the opt-out failed when it does not.
+      box.appendChild(el('div',
+        'The levy itself belongs to the Registrar and will not change here — ' +
+        'the opt-out is recorded against their enrolment type, which is what ' +
+        'takes them off the Transit list.', 'action'));
+    }
+
+    var reason = document.createElement('input');
+    reason.type = 'text';
+    reason.placeholder = 'Reason / approval reference (required)';
+    reason.style.width = '260px';
+    var out = el('button', 'Record opt-out', 'go');
+    out.onclick = function () {
+      if (!reason.value.trim()) { showError({ message: 'Give a reason for the opt-out.' }); return; }
+      // This takes somebody off the bus. One confirm, naming the student.
+      if (!window.confirm('Refund and opt out ' + (s.firstName + ' ' + s.lastName).trim() +
+          ' (' + s.studentId + ')?\n\nThey come off the Transit list at the next build.')) return;
+      clearError();
+      out.disabled = true; out.textContent = 'Saving…';
+      google.script.run
+        .withSuccessHandler(function () { doSearch(); })
+        .withFailureHandler(function (e) {
+          out.disabled = false; out.textContent = 'Record opt-out'; showError(e);
+        })
+        .staffRecordOptOut(s.studentId, reason.value, '', '');
+    };
+    var line = el('div', null, 'moneyrow');
+    line.appendChild(reason);
+    line.appendChild(out);
+    box.appendChild(line);
+    return box;
+  }
+
+  box.appendChild(el('div', 'No U-Pass fee on file. Recording a payment is what ' +
+    'makes this student active.', 'action'));
+  box.appendChild(optInControls(s, 'Record opt-in'));
+  return box;
+}
+
+/**
+ * Grant or clear Staff / HUM101 / IAP.
+ *
+ * Only these appear. Opt-in and Opt-Out Fee Refunded both move money, and
+ * setting either from a dropdown would put a student on or off the bus with no
+ * amount, no method, no receipt and no dated record — and a hand-set opt-in
+ * would then be wiped by the September reset with nothing to show they paid.
+ */
+function entitlementControl(s) {
+  var wrap = el('div', null, 'moneyrow');
+  var sel = document.createElement('select');
+
+  var opts = [''].concat(s.manualEnrolTypes || []);
+  opts.forEach(function (v) {
+    var o = document.createElement('option');
+    o.value = v;
+    o.textContent = v || 'No entitlement';
+    if (v === s.entitlement) o.selected = true;
+    sel.appendChild(o);
+  });
+
+  var btn = el('button', 'Set entitlement', 'go');
+  btn.onclick = function () {
+    clearError();
+    btn.disabled = true; btn.textContent = 'Saving…';
+    google.script.run
+      .withSuccessHandler(function () { doSearch(); })
+      .withFailureHandler(function (e) {
+        btn.disabled = false; btn.textContent = 'Set entitlement'; showError(e);
+      })
+      .staffSetEnrolType(s.studentId, sel.value, '');
+  };
+
+  wrap.appendChild(sel);
+  wrap.appendChild(btn);
+  return wrap;
+}
+
+/** Amount / method / reference and the button that records them. */
+function optInControls(s, label) {
+  var amount = document.createElement('input');
+  amount.type = 'text';
+  amount.placeholder = 'Amount';
+  amount.style.width = '90px';
+
+  var method = document.createElement('select');
+  ['', 'cash', 'debit', 'credit', 'cheque', 'student account', 'waived']
+    .forEach(function (m) {
+      var o = document.createElement('option');
+      o.value = m;
+      o.textContent = m || 'How paid…';
+      method.appendChild(o);
+    });
+
+  var ref = document.createElement('input');
+  ref.type = 'text';
+  ref.placeholder = 'Receipt / ref';
+  ref.style.width = '120px';
+
+  var go = el('button', label, 'go');
+  go.onclick = function () {
+    clearError();
+    go.disabled = true; go.textContent = 'Saving…';
+    google.script.run
+      .withSuccessHandler(function () { doSearch(); })
+      .withFailureHandler(function (e) {
+        go.disabled = false; go.textContent = label; showError(e);
+      })
+      .staffRecordOptIn(s.studentId, amount.value, method.value, ref.value, '');
+  };
+
+  var r = el('div', null, 'moneyrow');
+  [amount, method, ref, go].forEach(function (n) { r.appendChild(n); });
+  return r;
+}
+
 function loadStatus() {
   google.script.run.withSuccessHandler(function (st) {
     document.getElementById('who').textContent = 'Signed in as ' + st.email;
@@ -189,8 +437,22 @@ function loadStatus() {
 
     var v = document.getElementById('view-stat');
     clear(v);
+
+    // "No export has run yet" is true and tells a staff member nothing. This
+    // tab is the only place they can see what was last handed to Transit, so
+    // it has to say what an export IS before it reports on one.
+    v.appendChild(el('p',
+      'The allowlist file sent to Thunder Bay Transit. Their system pulls it ' +
+      'six times a day and the file IS the allowlist — any card missing from ' +
+      'it stops working at the farebox by the next pull. This shows what the ' +
+      'last build contained, so you can tell "everyone is fine" from ' +
+      '"the file went out short".', 'explain'));
+
     if (!st.lastExport) {
-      v.appendChild(el('p', 'No export has run yet.', 'muted'));
+      v.appendChild(el('p',
+        'No export has been built by this system yet. That is expected before ' +
+        'cutover — the legacy script is still what Transit reads, so nothing ' +
+        'here affects anyone today.', 'muted'));
       return;
     }
     var e = st.lastExport;
@@ -214,6 +476,11 @@ function loadWorklist() {
   google.script.run.withSuccessHandler(function (w) {
     clear(v);
     clearError();
+
+    v.appendChild(el('p',
+      'Students the system can see a problem with right now, read live from ' +
+      'the master list rather than from the last overnight scan — somebody at ' +
+      'the desk has usually just been dealt with.', 'explain'));
 
     v.appendChild(el('h2', 'Paid, no card — cannot ride (' + w.counts.paidNoBadge + ')'));
     if (!w.paidNoBadge.length) {
@@ -250,7 +517,9 @@ function doSearch() {
       v.appendChild(el('p', 'Showing ' + r.matches.length + ' of ' + r.total +
         ' matches — narrow the search.', 'muted'));
     }
-    r.matches.forEach(function (s) { v.appendChild(studentRow(s, { assign: true })); });
+    r.matches.forEach(function (s) {
+      v.appendChild(studentRow(s, { assign: true, explain: true }));
+    });
   }).withFailureHandler(function (e) { clear(v); showError(e); }).staffLookup(
     document.getElementById('q').value);
 }

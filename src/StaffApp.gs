@@ -113,10 +113,28 @@ function describeStudent_(row, cfg) {
     campus: d.campus,
     status: String(field_(row, cfg.COL_STATUS) || ''),
     badgeId: d.badgeId,
+    replacements: parseMoney_(field_(row, cfg.COL_REPLACEMENTS)),
+    optInFee: parseMoney_(field_(row, cfg.COL_OPTIN_FEE)),
+    enrolType: String(field_(row, cfg.COL_ENROL_TYPE) || ''),
+    // The levy is the registrar's and is re-stamped every ingest, so the
+    // counter can neither grant nor reverse it. The page uses this to show
+    // "on the registrar levy" instead of an opt-out button that would be
+    // silently undone within the week.
+    onRegistrarLevy: isNonZeroFee_(field_(row, cfg.COL_SLBUS)),
+    optedOut: enrolMatches_(field_(row, cfg.COL_ENROL_TYPE), cfg.ENROL_OPTED_OUT),
+    entitlement: (cfg.ENROL_MANUAL_VALUES || []).filter(function (v) {
+      return enrolMatches_(field_(row, cfg.COL_ENROL_TYPE), [v]);
+    })[0] || '',
+    manualEnrolTypes: cfg.ENROL_MANUAL_VALUES || [],
     fees: fees,
     paid: d.paid,
     active: d.active,
     reasons: d.reasons,
+    // The code stays -- it is how the counter and a student name the same
+    // problem -- but it is carried alongside plain English rather than being
+    // the only thing shown. 'NO_QUALIFYING_FEE' at a service desk reads as a
+    // verdict on the student; "Bus fee not applied" reads as a fixable state.
+    reasonText: d.reasons.map(reasonText_),
     row: d._row
   };
 }
@@ -164,7 +182,24 @@ function validateBadgeAssignment_(studentId, badgeId, rows, cfg) {
   }
 
   var previous = String(field_(target, cfg.COL_BADGE_ID) == null ? '' : field_(target, cfg.COL_BADGE_ID)).trim();
-  return { row: target._row, studentId: id, badgeId: badge, previousBadgeId: previous };
+
+  if (previous === badge) {
+    throw new Error(
+      'Student ' + id + ' already holds card ' + badge + '. Nothing to do — and ' +
+      'recording it again would count as a replacement they never had.'
+    );
+  }
+
+  // A REPLACEMENT supersedes a different card that already worked; a first
+  // issue does not. Counting both the same would make the replacement figure
+  // useless -- it would just be "number of times anyone touched this row".
+  var isReplacement = previous !== '';
+
+  return {
+    row: target._row, studentId: id, badgeId: badge, previousBadgeId: previous,
+    isReplacement: isReplacement,
+    replacements: parseMoney_(field_(target, cfg.COL_REPLACEMENTS)) + (isReplacement ? 1 : 0)
+  };
 }
 
 // --- Server endpoints called by the page ----------------------------------
@@ -213,7 +248,9 @@ function staffWorklist() {
   // student whose card arrived by email reads as NO_BADGE and appears on the
   // "needs a card" list -- and staff send them away to collect one they are
   // already carrying, while the export has them active.
-  var rows = applyBadgeFeedOverlay_(read.rows, readBadgeFeed_(), cfg).rows;
+  var rows = applyNotCurrentOverlay_(
+    applyBadgeFeedOverlay_(read.rows, readEffectiveBadges_(), cfg).rows,
+    readNotCurrentIds_(), cfg).rows;
 
   var out = { paidNoBadge: [], blankCampusPaid: [], counts: {} };
 
@@ -262,7 +299,9 @@ function staffLookup(query) {
   var read = readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]);
   // Same overlay as the worklist: a counter must never be told a student has
   // no card when the export is already sending one for them.
-  var rows = applyBadgeFeedOverlay_(read.rows, readBadgeFeed_(), cfg).rows;
+  var rows = applyNotCurrentOverlay_(
+    applyBadgeFeedOverlay_(read.rows, readEffectiveBadges_(), cfg).rows,
+    readNotCurrentIds_(), cfg).rows;
   var found = staffSearchRows_(rows, query, cfg);
   return {
     matches: found.matches.map(function (r) { return describeStudent_(r, cfg); }),
@@ -290,19 +329,80 @@ function staffAssignBadge(studentId, badgeId) {
     // otherwise pass here and hand one student's access to another. The write
     // below still targets the master row, which the overlay preserves as _row.
     var plan = validateBadgeAssignment_(studentId, badgeId,
-      applyBadgeFeedOverlay_(read.rows, readBadgeFeed_(), cfg).rows, cfg);
+      applyBadgeFeedOverlay_(read.rows, readEffectiveBadges_(), cfg).rows, cfg);
 
     // THE INTERLOCK. Everything above this line is a read.
     assertWritable_(cfg.MASTER_SHEET_NAME);
 
+    var now = new Date();
     master.getRange(plan.row, col_(read.map, cfg.COL_BADGE_ID)).setValue(plan.badgeId);
 
+    // Bind Replacements by name and only if the column exists. It is not in
+    // the required list on purpose: a copy of the master made before the
+    // column was added must still be able to assign a card, rather than
+    // refusing at the counter over a bookkeeping figure.
+    var replacementsCol = read.map[normalize_(cfg.COL_REPLACEMENTS)];
+    if (plan.isReplacement && replacementsCol) {
+      master.getRange(plan.row, replacementsCol).setValue(plan.replacements);
+    } else if (plan.isReplacement) {
+      plan.replacementsWarning = 'No "' + cfg.COL_REPLACEMENTS + '" column in ' +
+        cfg.MASTER_SHEET_NAME + ', so the replacement count was not updated. ' +
+        'The BadgeAssignments tab still records it.';
+    }
+
+    // Two records, deliberately. AuditLog is "who did what", read when
+    // something looks wrong. BadgeAssignments is the counter's badge record,
+    // read by mergeBadgeSources_ every activation run to decide whether this
+    // assignment or the card office's file is the more recent word on this
+    // student's card -- so it needs its own timestamped row per assignment,
+    // not a prose Detail string.
+    appendRows_(BADGE_ASSIGNMENTS, BADGE_ASSIGNMENT_HEADERS, [{
+      AssignedAt: now, StudentID: plan.studentId, BadgeID: plan.badgeId,
+      PreviousBadgeID: plan.previousBadgeId,
+      Replacement: plan.isReplacement, User: email
+    }]);
+
     appendRows_('AuditLog', ['Timestamp', 'User', 'Action', 'StudentID', 'Detail'], [{
-      Timestamp: new Date(), User: email, Action: 'ASSIGN_BADGE',
+      Timestamp: now, User: email,
+      Action: plan.isReplacement ? 'REPLACE_BADGE' : 'ASSIGN_BADGE',
       StudentID: plan.studentId,
-      Detail: 'row ' + plan.row + ': badge "' + plan.previousBadgeId + '" -> "' + plan.badgeId + '"'
+      Detail: 'row ' + plan.row + ': badge "' + plan.previousBadgeId + '" -> "' +
+        plan.badgeId + '"' +
+        (plan.isReplacement ? ' (replacement #' + plan.replacements + ')' : ' (first card)')
     }]);
 
     return plan;
   });
+}
+
+/**
+ * One student's card history: every replacement, most recent first.
+ *
+ * The Replacements column is a running total and answers "how many", which is
+ * the question a fee or a limit would turn on. It cannot answer "when", or
+ * "who issued it", or "what was the number before" -- and those are what get
+ * asked when a student says they have been through three cards this term.
+ */
+function staffBadgeHistory(studentId) {
+  currentStaff_();
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var id = normalizeStudentId_(studentId);
+  if (!id) return { studentId: '', assignments: [], replacements: 0 };
+
+  var mine = readBadgeAssignmentRows_().filter(function (a) {
+    return normalizeStudentId_(a.studentId) === id;
+  });
+  mine.sort(function (a, b) { return toTime_(b.assignedAt) - toTime_(a.assignedAt); });
+
+  return {
+    studentId: id,
+    replacements: mine.filter(function (a) { return a.replacement; }).length,
+    assignments: mine.map(function (a) {
+      return {
+        assignedAt: String(a.assignedAt), badgeId: a.badgeId,
+        previousBadgeId: a.previousBadgeId,
+        replacement: a.replacement, user: a.user
+      };
+    })
+  };
 }

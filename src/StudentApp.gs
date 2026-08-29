@@ -43,6 +43,22 @@ var STUDENT_REASON_TEXT_ = {
     headline: 'There is a problem with the card number recorded against your account.',
     action: 'Contact %s — this needs to be corrected by hand.'
   },
+  OPTED_OUT: {
+    headline: 'You opted out of the U-Pass for this year.',
+    action: 'Your bus fee was refunded, so the pass is not active. If you have ' +
+            'changed your mind you can opt back in by paying the fee at %s — ' +
+            'your pass works again the same day.'
+  },
+  NOT_CURRENT_STUDENT: {
+    // Never "you have graduated" or "you withdrew". We infer this from the
+    // registrar's file having stopped listing them, which is not the same as
+    // knowing why -- and telling a currently-enrolled student they are no
+    // longer enrolled is a worse error than saying nothing useful.
+    headline: 'Your student record is not currently active with the Registrar.',
+    action: 'The U-Pass follows your enrolment record, so this has to be sorted ' +
+            'out with the Registrar first. If you are enrolled this term, contact ' +
+            'them — then %s can restore your pass.'
+  },
   CAMPUS_BLANK: {
     headline: 'We cannot confirm which campus you are registered at.',
     action: 'Contact %s so your record can be corrected.'
@@ -75,6 +91,14 @@ var STUDENT_REASON_TEXT_ = {
  */
 var STUDENT_REASON_PRIORITY_ = [
   'CAMPUS_NOT_EXPORTED',
+  // Ahead of the fee and the card: somebody the registrar no longer lists has
+  // to sort that out first, and sending them to pay a fee or collect a card
+  // they cannot be issued wastes their trip and our counter's time.
+  'NOT_CURRENT_STUDENT',
+  // Ahead of the fee codes: an opted-out student HAS a fee on their row, so
+  // NO_QUALIFYING_FEE will not fire and "we have no fee on your account" would
+  // be flatly untrue. They opted out, and the way back is to pay.
+  'OPTED_OUT',
   'CAMPUS_BLANK',
   'NO_QUALIFYING_FEE',
   'NO_BADGE',
@@ -188,8 +212,11 @@ function studentStatus() {
   // facts the export acts on. Telling a student they have no card while their
   // credential is already in the allowlist is the exact mismatch this app
   // exists to avoid.
-  var master = applyBadgeFeedOverlay_(
-    readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]).rows, readBadgeFeed_(), cfg).rows;
+  var master = applyNotCurrentOverlay_(
+    applyBadgeFeedOverlay_(
+      readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]).rows,
+      readEffectiveBadges_(), cfg).rows,
+    readNotCurrentIds_(), cfg).rows;
 
   var ss = getSpreadsheet_();
   var dirSheet = ss.getSheetByName('StudentDirectory');

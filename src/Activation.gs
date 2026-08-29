@@ -40,8 +40,101 @@ var INACTIVE_REASONS = {
   CAMPUS_NOT_EXPORTED:  'CAMPUS_NOT_EXPORTED',
   DUPLICATE_STUDENT_ROW:'DUPLICATE_STUDENT_ROW',
   DUPLICATE_BADGE:      'DUPLICATE_BADGE',
-  STUDENT_ROW_MISSING:  'STUDENT_ROW_MISSING'
+  STUDENT_ROW_MISSING:  'STUDENT_ROW_MISSING',
+  NOT_CURRENT_STUDENT:  'NOT_CURRENT_STUDENT',
+  OPTED_OUT:            'OPTED_OUT'
 };
+
+/**
+ * What each reason code means to a person, and what they do about it.
+ *
+ * The CODE stays — it is short, greppable, stable across releases, and it is
+ * how the counter and a student refer to the same problem without describing
+ * it differently. But a code alone tells a staff member nothing about what to
+ * do next, and 'NO_QUALIFYING_FEE' in particular reads as an accusation rather
+ * than as "the levy has not been applied to this account".
+ *
+ * So every code carries a label and an action, both written for someone
+ * standing at a counter with a student in front of them. Pure, so the wording
+ * is reviewable in a test rather than buried in a template.
+ */
+var REASON_TEXT_ = {
+  NO_STUDENT_ID: {
+    label: 'No student number on this row',
+    action: 'The row cannot be matched to anyone. Fix the student number in the master list.'
+  },
+  NO_QUALIFYING_FEE: {
+    label: 'Bus fee not applied',
+    action: 'No U-Pass levy or opt-in fee is on this account. Either the levy has not been ' +
+            'assessed yet, or the student needs to opt in and pay at the LUSU counter.'
+  },
+  NO_BADGE: {
+    label: 'No card on file',
+    action: 'No card number has reached us for this student. Issue a card, or check the ' +
+            'Badge feed tab — the card office file may not have arrived.'
+  },
+  BADGE_NOT_PLAUSIBLE: {
+    label: 'Card number looks wrong',
+    action: 'The card number on file is not 4-10 digits, so Transit would reject it. ' +
+            'Re-read the number from the physical card.'
+  },
+  CAMPUS_BLANK: {
+    label: 'Campus not recorded',
+    action: 'Nobody knows which campus this student is at, so eligibility cannot be ' +
+            'decided either way. Chase the registrar record.'
+  },
+  CAMPUS_NOT_EXPORTED: {
+    label: 'Not a Thunder Bay student',
+    action: 'This student is at another campus, so the Thunder Bay U-Pass does not apply. ' +
+            'Working as intended — no action.'
+  },
+  DUPLICATE_STUDENT_ROW: {
+    label: 'Duplicate row for this student',
+    action: 'Another row for the same student is being used instead. Merge the rows so it ' +
+            'is not left to whichever one sits higher in the sheet.'
+  },
+  DUPLICATE_BADGE: {
+    label: 'Card is shared with another student',
+    action: 'This card number is recorded against someone else too. The first row keeps it ' +
+            'and this one does not — somebody is carrying a card that will not work.'
+  },
+  OPTED_OUT: {
+    label: 'Opted out of the U-Pass',
+    action: 'This student was approved to opt out and refunded, so the levy on ' +
+            'their account no longer entitles them to ride. They can come back ' +
+            'by paying the fee at the office — record it as an opt-in and the ' +
+            'pass is restored.'
+  },
+  NOT_CURRENT_STUDENT: {
+    label: 'No longer a current student',
+    action: 'The registrar has not sent this student for ' + '' +
+            'several consecutive weeks, which usually means they graduated or ' +
+            'withdrew. If they are still enrolled this is a registrar record ' +
+            'problem, not a U-Pass one — send them to the Registrar first.'
+  },
+  STUDENT_ROW_MISSING: {
+    label: 'Student row has disappeared',
+    action: 'This student was active but their row is no longer in the master list. That is ' +
+            'the signature of an ingest deleting rows, not of a student leaving. Escalate.'
+  }
+};
+
+/**
+ * Label and action for one reason code. Pure.
+ *
+ * An UNKNOWN code is echoed rather than swallowed: a code added to
+ * INACTIVE_REASONS and forgotten here must show up as itself on the page, not
+ * disappear and leave a student with no explanation at all.
+ */
+function reasonText_(code) {
+  var key = String(code == null ? '' : code);
+  var t = REASON_TEXT_[key];
+  return {
+    code: key,
+    label: t ? t.label : key,
+    action: t ? t.action : 'No guidance recorded for this code yet.'
+  };
+}
 
 var TRANSITIONS = {
   ACTIVATE:   'ACTIVATE',
@@ -49,6 +142,93 @@ var TRANSITIONS = {
   REPLACE:    'REPLACE',
   UNCHANGED:  'UNCHANGED'
 };
+
+/**
+ * Does an EnrolType cell carry any of these values? Pure.
+ *
+ * Substring rather than equality, because the column holds several tokens at
+ * once ('Opt-in, Bursary'), and normalised on both sides so spacing, case and
+ * punctuation cannot make 'Opt-Out Fee Refunded' miss its own entry.
+ */
+function enrolMatches_(enrolType, values) {
+  var hay = normalize_(enrolType);
+  if (!hay) return false;
+  return (values || []).some(function (v) {
+    var needle = normalize_(v);
+    return needle && hay.indexOf(needle) !== -1;
+  });
+}
+
+/**
+ * Split an EnrolType cell into its individual values. Pure.
+ *
+ * The column carries several at once -- 'Auto Enrol, Opt-Out Fee Refunded' --
+ * so anything deciding whether a cell is safe to overwrite has to look at the
+ * tokens, not at the whole string.
+ */
+function enrolTokens_(enrolType) {
+  return String(enrolType == null ? '' : enrolType)
+    .split(/[,;/|]+/)
+    .map(function (t) { return t.trim(); })
+    .filter(String);
+}
+
+/**
+ * What EnrolType the registrar levy implies, or null to leave the cell alone.
+ * Pure.
+ *
+ * The registrar has an opinion about exactly one thing: whether they charged
+ * this student. So only the two DERIVED values are ever overwritten. A cell
+ * holding anything else records a decision a person made -- an approved
+ * opt-out, a payment at the counter, a staff or HUM101 or IAP entitlement --
+ * and none of those are the registrar's to revise.
+ *
+ * Getting this wrong is not a cosmetic error. Stamping 'Auto Enrolled' onto every
+ * row with a levy would put every approved opt-out straight back on the bus at
+ * the next ingest: their refund happens in tuition, so SLBUS is still non-zero
+ * and is stamped back from the weekly file every run. The marker is the only
+ * record that they opted out, and this is what stops the ingest erasing it.
+ */
+function deriveEnrolType_(currentEnrol, slbus, cfg) {
+  // Spelling first, and on every cell. A renamed value has to reach rows the
+  // derivation itself will not touch -- 'Auto Enrol, Opt-Out Fee Refunded' is
+  // a human decision and stays one, but the one stale token in it still gets
+  // corrected while the opt-out marker beside it is left exactly where it is.
+  var spelled = normaliseEnrolSpelling_(currentEnrol, cfg);
+  var current = enrolTokens_(currentEnrol).join(', ');
+
+  var tokens = enrolTokens_(spelled);
+  var derived = (cfg.ENROL_DERIVED_VALUES || []).map(normalize_);
+  var allDerived = tokens.every(function (t) {
+    return derived.indexOf(normalize_(t)) !== -1;
+  });
+
+  // A human's decision lives here. Correct its spelling and nothing else.
+  if (!allDerived) return spelled === current ? null : spelled;
+
+  var next = isNonZeroFee_(slbus) ? cfg.ENROL_AUTO_TEXT : cfg.ENROL_NOT_ENROLLED_TEXT;
+  return next === current ? null : next;
+}
+
+/**
+ * Rewrite renamed EnrolType values, token by token. Pure.
+ *
+ * Order and everything else in the cell survive: only a token that IS an old
+ * spelling is replaced, and a token that merely contains one is not. Without
+ * that, renaming 'Auto Enrol' would also mangle any future value that happened
+ * to start with the same words.
+ */
+function normaliseEnrolSpelling_(enrolType, cfg) {
+  var aliases = {};
+  (cfg.ENROL_ALIASES || []).forEach(function (a) {
+    if (a && a.from) aliases[normalize_(a.from)] = a.to;
+  });
+
+  return enrolTokens_(enrolType).map(function (t) {
+    var to = aliases[normalize_(t)];
+    return to == null ? t : to;
+  }).join(', ');
+}
 
 /**
  * Decide one row. Pure.
@@ -70,7 +250,32 @@ function activationDecision_(row, cfg) {
   var paid = cfg.QUALIFYING_FEE_COLUMNS.some(function (c) {
     return isNonZeroFee_(field_(row, c));
   });
+
+  var enrol = String(field_(row, cfg.COL_ENROL_TYPE) == null
+    ? '' : field_(row, cfg.COL_ENROL_TYPE));
+
+  // Some EnrolType values entitle a student to ride with no fee at all.
+  // Empty by default, so this changes nothing until somebody confirms which.
+  if (!paid && enrolMatches_(enrol, cfg.ENROL_FEE_EXEMPT)) paid = true;
+
   if (!paid) reasons.push(INACTIVE_REASONS.NO_QUALIFYING_FEE);
+
+  // An APPROVED OPT-OUT beats a fee that is still sitting in the row.
+  //
+  // This is the case the fee columns cannot express. A student charged through
+  // tuition who is approved to opt out is refunded, but SLBUS belongs to the
+  // registrar and is stamped back from the weekly file on every ingest — so
+  // the amount stays, and reading fees alone leaves every refunded student
+  // riding for free. The marker in EnrolType is the only durable record of the
+  // decision, which is exactly why it is read here.
+  //
+  // _optedInThisYear is the way back: paying at the office restores the pass,
+  // and the counter's dated ledger is what proves the payment came AFTER the
+  // opt-out. Without it a student who paid to rejoin would be refused by their
+  // own historical marker.
+  if (enrolMatches_(enrol, cfg.ENROL_OPTED_OUT) && !row._optedInThisYear) {
+    reasons.push(INACTIVE_REASONS.OPTED_OUT);
+  }
 
   if (!badge) {
     reasons.push(INACTIVE_REASONS.NO_BADGE);
@@ -79,6 +284,15 @@ function activationDecision_(row, cfg) {
     // '2922Opt-in' to Transit as a credential.
     reasons.push(INACTIVE_REASONS.BADGE_NOT_PLAUSIBLE);
   }
+
+  // Absent from the registrar's current file for STALE_ROW_INGESTS consecutive
+  // ingests. Its own code, never folded into NO_QUALIFYING_FEE: "you graduated"
+  // and "you did not pay" send a student to completely different places, and
+  // one of those places is the Registrar rather than our counter.
+  //
+  // Marked on the row by applyNotCurrentOverlay_ rather than derived here,
+  // because deciding it needs the ingest history and this function is pure.
+  if (row._notCurrent) reasons.push(INACTIVE_REASONS.NOT_CURRENT_STUDENT);
 
   // Blank campus gets its own code, distinct from a known non-Thunder-Bay one.
   // 173 of 371 staging rows are blank, and "we do not know" is a different
@@ -357,6 +571,198 @@ function applyBadgeFeedOverlay_(masterRows, feedByStudent, cfg) {
   return { rows: rows, added: added, replaced: replaced, unchanged: unchanged };
 }
 
+/**
+ * Counter-recorded badge assignments — our own tab, written by the staff app.
+ *
+ * Separate from BadgeFeed deliberately: BadgeFeed is the card office's record
+ * and must stay a faithful copy of what they sent, so it can be diffed against
+ * their file. What a staff member typed at the desk is a different claim from
+ * a different source, and merging them into one tab would make neither
+ * reviewable.
+ */
+var BADGE_ASSIGNMENTS = 'BadgeAssignments';
+var BADGE_ASSIGNMENT_HEADERS =
+  ['AssignedAt', 'StudentID', 'BadgeID', 'PreviousBadgeID', 'Replacement', 'User'];
+
+/**
+ * Resolve the two badge sources into one card per student. Pure.
+ *
+ * The card office feed and the counter both say what card a student holds, and
+ * they disagree exactly when it matters most: a student loses a card, staff
+ * issue a replacement at the desk, and the card office's file still carries
+ * yesterday's number. Before this the feed won unconditionally, so a
+ * replacement assigned at the counter was silently reverted at the next
+ * activation run and the student was refused at the farebox holding a card the
+ * staff member had watched them receive.
+ *
+ * MOST RECENT WINS. Not "the feed is authoritative" — it is authoritative
+ * about cards it has heard of, and a card issued an hour ago is not one of
+ * them. Not "the counter is authoritative" either, or the card office could
+ * never correct a mis-keyed number.
+ *
+ * A tie goes to the counter, because a tie means the same second and a person
+ * physically had the card in their hand for one of those two records.
+ * Undated records lose to dated ones — see toTime_.
+ */
+function mergeBadgeSources_(feedEntries, assignments) {
+  var best = {};
+  var counts = { feed: 0, counter: 0, superseded: 0 };
+
+  function consider(rawId, badgeId, at, source) {
+    var id = normalizeStudentId_(rawId);
+    var badge = String(badgeId == null ? '' : badgeId).trim();
+    if (!id || !badge) return;
+
+    var t = toTime_(at);
+    var held = best[id];
+    // >= so the counter, applied second, takes a tie.
+    if (held && !(t >= held.at)) return;
+    if (held) counts.superseded++;
+    best[id] = { badgeId: badge, at: t, source: source };
+  }
+
+  (feedEntries || []).forEach(function (e) {
+    consider(e.studentId, e.badgeId, e.receivedAt, 'feed');
+  });
+  (assignments || []).forEach(function (a) {
+    consider(a.studentId, a.badgeId, a.assignedAt, 'counter');
+  });
+
+  var byId = {};
+  Object.keys(best).forEach(function (id) {
+    byId[id] = best[id].badgeId;
+    counts[best[id].source]++;
+  });
+  return { byId: byId, counts: counts };
+}
+
+/** Counter assignments as stored. Returns [] before the first one. */
+function readBadgeAssignmentRows_() {
+  var ss = getSpreadsheet_();
+  var sheet = ss.getSheetByName(BADGE_ASSIGNMENTS);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return readObjects_(sheet, BADGE_ASSIGNMENT_HEADERS).rows.map(function (r) {
+    return {
+      assignedAt: field_(r, 'AssignedAt'),
+      studentId: String(field_(r, 'StudentID') == null ? '' : field_(r, 'StudentID')).trim(),
+      badgeId:   String(field_(r, 'BadgeID')   == null ? '' : field_(r, 'BadgeID')).trim(),
+      previousBadgeId: String(field_(r, 'PreviousBadgeID') == null ? '' : field_(r, 'PreviousBadgeID')).trim(),
+      // A checkbox cell comes back boolean, a typed one comes back as text.
+      replacement: String(field_(r, 'Replacement')).toLowerCase() === 'true',
+      user: String(field_(r, 'User') == null ? '' : field_(r, 'User')).trim()
+    };
+  });
+}
+
+/**
+ * The card each student actually holds, per everything we know.
+ *
+ * This is what every read path overlays on the master. It replaces the older
+ * feed-only lookup, which saw half the truth the moment staff could assign.
+ */
+function readEffectiveBadges_() {
+  return mergeBadgeSources_(readBadgeFeedEntries_(), readBadgeAssignmentRows_()).byId;
+}
+
+/**
+ * How many consecutive ingests each student has been missing from the
+ * registrar's current file.
+ *
+ * A STREAK, never a single observation. One truncated or partially uploaded
+ * weekly file would otherwise condemn an entire roster in one run, and the
+ * consequence of being wrong here is taking a paid-up student off the bus.
+ */
+var ABSENCE_STREAK = 'AbsenceStreak';
+var ABSENCE_STREAK_HEADERS =
+  ['StudentID', 'ConsecutiveIngests', 'FirstAbsentAt', 'LastAbsentAt', 'JudgedAgainst'];
+
+/**
+ * Advance the absence streaks. Pure.
+ *
+ * A student the source DID send has their streak cleared outright rather than
+ * decremented: they are demonstrably current, and a decaying counter would let
+ * somebody who missed a couple of files months apart accumulate their way to
+ * being marked as gone.
+ *
+ * @param previous  rows already in AbsenceStreak
+ * @param sentIds   canonical IDs the current tab(s) actually carried
+ * @param masterIds canonical IDs present in the master
+ */
+function advanceAbsenceStreaks_(previous, sentIds, masterIds, now, judgedAgainst) {
+  var prevById = {};
+  (previous || []).forEach(function (r) {
+    var id = normalizeStudentId_(field_(r, 'StudentID'));
+    if (id) prevById[id] = r;
+  });
+
+  var rows = [];
+  (masterIds || []).forEach(function (rawId) {
+    var id = normalizeStudentId_(rawId);
+    if (!id) return;
+    if (sentIds[id]) return;                       // present: streak cleared
+
+    var was = prevById[id];
+    var n = was ? (parseMoney_(field_(was, 'ConsecutiveIngests')) || 0) + 1 : 1;
+    rows.push({
+      StudentID: id,
+      ConsecutiveIngests: n,
+      FirstAbsentAt: was ? field_(was, 'FirstAbsentAt') : now,
+      LastAbsentAt: now,
+      JudgedAgainst: judgedAgainst
+    });
+  });
+  return rows;
+}
+
+/** Students whose absence streak has reached the threshold. */
+function notCurrentIdsFrom_(streakRows, threshold) {
+  var out = {};
+  var min = Math.max(1, threshold || 3);
+  (streakRows || []).forEach(function (r) {
+    var id = normalizeStudentId_(field_(r, 'StudentID'));
+    if (id && parseMoney_(field_(r, 'ConsecutiveIngests')) >= min) out[id] = true;
+  });
+  return out;
+}
+
+/** Read the streak tab. Returns [] before the first ingest. */
+function readAbsenceStreaks_() {
+  var ss = getSpreadsheet_();
+  var sheet = ss.getSheetByName(ABSENCE_STREAK);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return readObjects_(sheet, ABSENCE_STREAK_HEADERS).rows;
+}
+
+/** The set of students currently judged no longer enrolled. */
+function readNotCurrentIds_() {
+  return notCurrentIdsFrom_(readAbsenceStreaks_(), CONFIG_().STALE_ROW_INGESTS);
+}
+
+/**
+ * Mark rows whose student the registrar has stopped sending.
+ *
+ * A separate overlay from the badge feed's, and applied the same way: our own
+ * tabs hold the judgement, the master is not written, and activationDecision_
+ * stays pure by reading a flag rather than a history.
+ */
+function applyNotCurrentOverlay_(masterRows, notCurrentIds, cfg) {
+  var idKey = normalize_(cfg.COL_STUDENT_ID);
+  var ids = notCurrentIds || {};
+  var marked = 0;
+
+  var rows = (masterRows || []).map(function (r) {
+    var id = normalizeStudentId_(r[idKey]);
+    if (!id || !ids[id]) return r;
+    marked++;
+    var copy = {};
+    Object.keys(r).forEach(function (k) { copy[k] = r[k]; });
+    copy._notCurrent = true;
+    return copy;
+  });
+
+  return { rows: rows, marked: marked };
+}
+
 /** Read our shadow state from the Badges tab. Returns [] on first ever run. */
 function readBadgeState_() {
   var ss = getSpreadsheet_();
@@ -391,9 +797,15 @@ function runActivation() {
     // The card office's badges live in our own BadgeFeed tab until cutover, so
     // overlay them before deciding anything — otherwise a student whose card
     // exists only in the feed reads as NO_BADGE and never reaches the export.
-    var overlay = applyBadgeFeedOverlay_(read.rows, readBadgeFeed_(), cfg);
+    var overlay = applyBadgeFeedOverlay_(read.rows, readEffectiveBadges_(), cfg);
 
-    var result = computeActivation_(overlay.rows, cfg);
+    // A student the registrar stopped sending several files ago is not
+    // eligible however much last term's fee is still sitting in their row.
+    // computeIngestPlan_ iterates the SOURCE, so nothing else in the system
+    // ever visits that row to zero it -- this overlay is what ages it out.
+    var stale = applyNotCurrentOverlay_(overlay.rows, readNotCurrentIds_(), cfg);
+
+    var result = computeActivation_(stale.rows, cfg);
 
     var previous = readBadgeState_();
     var previousActive = previous.filter(function (p) { return p.active; });
@@ -446,6 +858,8 @@ function runActivation() {
       result.counts.rows + ' rows (master untouched).\n' +
       '  badge feed overlay: ' + overlay.added + ' added, ' + overlay.replaced +
       ' replaced, ' + overlay.unchanged + ' already matching\n' +
+      '  no longer current: ' + stale.marked + ' student(s) the registrar has ' +
+      'stopped sending\n' +
       '  transitions: ' + Object.keys(tCounts).sort().map(function (k) {
         return k + ' ' + tCounts[k];
       }).join(', ') + '\n' +
@@ -459,6 +873,7 @@ function runActivation() {
       counts: result.counts,
       transitions: tCounts,
       overlay: { added: overlay.added, replaced: overlay.replaced, unchanged: overlay.unchanged },
+      notCurrent: stale.marked,
       active: result.counts.active,
       summary: summary
     };

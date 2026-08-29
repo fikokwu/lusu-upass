@@ -399,16 +399,6 @@ function readBadgeFeedEntries_() {
   });
 }
 
-/** The shadow keyed by canonical student ID, for the activation overlay. */
-function readBadgeFeed_() {
-  var byId = {};
-  readBadgeFeedEntries_().forEach(function (e) {
-    var id = normalizeStudentId_(e.studentId);
-    if (id && e.badgeId) byId[id] = e.badgeId;
-  });
-  return byId;
-}
-
 /**
  * Tell a human. Never throws: an alert that fails must not also destroy the
  * run that was trying to report a problem.
@@ -466,7 +456,7 @@ function runBadgeFeedIngest() {
 
     // Match against master ⊕ what we already hold, so "replacement" means a
     // genuinely new card rather than one we ingested yesterday.
-    var overlaid = applyBadgeFeedOverlay_(masterRead.rows, readBadgeFeed_(), cfg).rows;
+    var overlaid = applyBadgeFeedOverlay_(masterRead.rows, readEffectiveBadges_(), cfg).rows;
 
     var audit = [];
     var accepted = [];

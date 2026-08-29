@@ -16,7 +16,8 @@ const FILES = [
 ];
 const EXPOSE = [
   'assertStaff_', 'staffSearchRows_', 'describeStudent_', 'validateBadgeAssignment_',
-  'applyBadgeFeedOverlay_', 'INACTIVE_REASONS', 'readObjects_', 'CONFIG_', 'field_'
+  'applyBadgeFeedOverlay_', 'INACTIVE_REASONS', 'reasonText_', 'REASON_TEXT_',
+  'mergeBadgeSources_', 'readObjects_', 'CONFIG_', 'field_'
 ];
 const load = () => loadScope(FILES, EXPOSE);
 
@@ -27,7 +28,8 @@ function rows(S, list) {
 /** [id, first, last, slbus, slbuo, status, campus, level, enrol, optin, repl, badge] */
 const r = (id, over = {}) => {
   const base = [id, 'Ada', 'Lovelace', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', ''];
-  const idx = { first: 1, last: 2, slbus: 3, slbuo: 4, campus: 6, optin: 9, badge: 11 };
+  const idx = { first: 1, last: 2, slbus: 3, slbuo: 4, status: 5, campus: 6,
+                optin: 9, replacements: 10, badge: 11 };
   Object.keys(over).forEach((k) => { base[idx[k]] = over[k]; });
   return base;
 };
@@ -137,11 +139,49 @@ test('a badge already held by another student is refused', () => {
   );
 });
 
-test('re-recording a student’s own badge is not a conflict', () => {
+test('re-recording a student’s own badge is refused as a no-op, not as a conflict', () => {
   const S = load();
   const list = rows(S, [r('500', { badge: '35519' })]);
-  const plan = S.validateBadgeAssignment_('500', '35519', list, S.CONFIG_());
-  assert.strictEqual(plan.previousBadgeId, '35519');
+  // The duplicate-badge guard must not fire against the student's own row --
+  // that is the case this has always covered. It is now refused anyway, but
+  // for the right reason: writing it again would append a BadgeAssignments row
+  // that could later outrank the card office feed, and would bank a
+  // replacement the student never had.
+  assert.throws(
+    () => S.validateBadgeAssignment_('500', '35519', list, S.CONFIG_()),
+    /already holds card 35519/
+  );
+  assert.doesNotMatch(
+    (() => { try { S.validateBadgeAssignment_('500', '35519', list, S.CONFIG_()); return ''; }
+             catch (e) { return e.message; } })(),
+    /already recorded against student/
+  );
+});
+
+test('a first card is not a replacement; superseding a working one is', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+
+  const first = S.validateBadgeAssignment_('500', '35519', rows(S, [r('500')]), cfg);
+  assert.strictEqual(first.isReplacement, false);
+  assert.strictEqual(first.replacements, 0,
+    'issuing a card to somebody who had none is not a replacement');
+
+  const again = S.validateBadgeAssignment_('500', '42286',
+    rows(S, [r('500', { badge: '35519' })]), cfg);
+  assert.strictEqual(again.isReplacement, true);
+  assert.strictEqual(again.previousBadgeId, '35519');
+  assert.strictEqual(again.replacements, 1);
+});
+
+test('the replacement count carries forward from the master cell', () => {
+  const S = load();
+  // Stored as text in a sheet nobody validates, so it is parsed rather than
+  // added to: '2' + 1 would be '21' and the student would be told they had
+  // been through twenty-one cards.
+  const list = rows(S, [r('500', { badge: '35519', replacements: '2' })]);
+  const plan = S.validateBadgeAssignment_('500', '42286', list, S.CONFIG_());
+  assert.strictEqual(plan.replacements, 3);
 });
 
 test('a mis-keyed badge is refused before anything is written', () => {
@@ -224,4 +264,102 @@ test('the overlay still points the assignment at the master row', () => {
   const plan = S.validateBadgeAssignment_('2348', '31500', overlaid, S.CONFIG_());
   assert.strictEqual(plan.row, 3);
   assert.strictEqual(plan.previousBadgeId, '39070');
+});
+
+// --- what a staff member is actually shown --------------------------------
+
+test('every reason code has plain-English text and an action', () => {
+  const S = load();
+  // A code alone tells somebody at a counter nothing about what to do next,
+  // and NO_QUALIFYING_FEE in particular reads as a verdict on the student
+  // rather than as a fixable state. Every code the engine can emit must have
+  // wording, or a student gets a bare token and no instruction.
+  Object.keys(S.INACTIVE_REASONS).forEach((code) => {
+    const t = S.reasonText_(code);
+    assert.notStrictEqual(t.label, code, `${code} still shows as its own code`);
+    assert.ok(t.label.length > 3 && t.label === t.label.trim(), `${code} label`);
+    assert.ok(t.action.length > 20, `${code} needs an action, not just a label`);
+    assert.strictEqual(t.code, code, 'the code must survive alongside the label');
+  });
+});
+
+test('an unmapped reason code is echoed, never swallowed', () => {
+  const S = load();
+  // A code added to INACTIVE_REASONS and forgotten in REASON_TEXT_ must show up
+  // as itself, not vanish and leave a student with no explanation at all.
+  const t = S.reasonText_('SOME_NEW_CODE');
+  assert.strictEqual(t.label, 'SOME_NEW_CODE');
+  assert.match(t.action, /No guidance recorded/);
+});
+
+test('describeStudent_ carries the code and the wording together', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  const d = S.describeStudent_(rows(S, [r('500')])[0], cfg);
+  assert.deepStrictEqual(d.reasons, ['NO_QUALIFYING_FEE', 'NO_BADGE']);
+  assert.deepStrictEqual(d.reasonText.map((t) => t.code), d.reasons,
+    'the codes must stay addressable, not be replaced by prose');
+  assert.deepStrictEqual(d.reasonText.map((t) => t.label),
+    ['Bus fee not applied', 'No card on file']);
+});
+
+// --- the card office and the counter can disagree -------------------------
+
+const feed = (studentId, badgeId, receivedAt) => ({ studentId, badgeId, receivedAt });
+const assigned = (studentId, badgeId, assignedAt) => ({ studentId, badgeId, assignedAt });
+
+test('a replacement issued at the counter beats an older card office record', () => {
+  const S = load();
+  // The failure this exists to stop: a student loses a card, staff issue a
+  // replacement at the desk, and the card office file still carries yesterday's
+  // number. The feed used to win unconditionally, so the replacement was
+  // reverted at the next activation run and the student was refused at the
+  // farebox holding a card a staff member watched them receive.
+  const m = S.mergeBadgeSources_(
+    [feed('2348', '35519', new Date('2026-08-27T02:00:00Z'))],
+    [assigned('2348', '42286', new Date('2026-08-28T14:00:00Z'))]
+  );
+  assert.strictEqual(m.byId['2348'], '42286');
+  assert.strictEqual(m.counts.counter, 1);
+});
+
+test('a newer card office record beats an older counter assignment', () => {
+  const S = load();
+  // The rule is "most recent wins", not "the counter is authoritative" -- or
+  // the card office could never correct a number mis-keyed at the desk.
+  const m = S.mergeBadgeSources_(
+    [feed('2348', '35519', new Date('2026-08-28T14:00:00Z'))],
+    [assigned('2348', '42286', new Date('2026-08-20T09:00:00Z'))]
+  );
+  assert.strictEqual(m.byId['2348'], '35519');
+  assert.strictEqual(m.counts.feed, 1);
+});
+
+test('a tie goes to the counter', () => {
+  const S = load();
+  // Same second means a person physically had the card in their hand for one
+  // of the two records. That one wins.
+  const t = new Date('2026-08-28T14:00:00Z');
+  const m = S.mergeBadgeSources_([feed('2348', '35519', t)], [assigned('2348', '42286', t)]);
+  assert.strictEqual(m.byId['2348'], '42286');
+});
+
+test('an undated record loses to a dated one', () => {
+  const S = load();
+  const m = S.mergeBadgeSources_(
+    [feed('2348', '35519', new Date('2026-08-01T00:00:00Z'))],
+    [assigned('2348', '42286', '')]
+  );
+  assert.strictEqual(m.byId['2348'], '35519',
+    'an undated row must never outrank a dated one');
+});
+
+test('the merge normalises IDs on both sides and drops empty cards', () => {
+  const S = load();
+  // Colleague pads, the master does not, and the card office could send either.
+  const m = S.mergeBadgeSources_(
+    [feed('0002348', '35519', new Date('2026-08-01T00:00:00Z')), feed('2349', '', new Date())],
+    [assigned('2350', '  ', new Date())]
+  );
+  assert.deepStrictEqual(Object.keys(m.byId), ['2348']);
 });

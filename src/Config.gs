@@ -61,11 +61,57 @@ var CONFIG_DEFAULTS_ = {
     'UPass_Master_list', 'Run Log', 'Processed Tabs', 'Template',
     'MASTER', 'Master', 'Master_list', 'Badges', 'ActivationLog',
     'ExportHistory', 'InboxFiles', 'DataQuality', 'AuditLog',
-    'IngestPreview', 'BadgeFeed', 'StudentDirectory'
+    'IngestPreview', 'IngestLog', 'IngestedTabs', 'BadgeFeed', 'BadgeAssignments',
+    'AbsenceStreak', 'OptInResetLog', 'OptInPayments', 'StudentDirectory'
   ],
   // Sheet IDs (gid) never ingested — the scratch/pimid paste tab. Excluded by
   // ID because names get renamed and the tab holds several conflicting schemas.
   EXCLUDE_SHEET_IDS: [],
+
+  // A HIDDEN tab is not a source. Hiding it is the only signal a spreadsheet
+  // offers for "this is archived, stop looking at it", and whoever hid last
+  // year's weekly tabs meant exactly that. Reading them anyway walks the
+  // master backwards through a year of superseded data.
+  //
+  // Set true only to ingest a tab somebody hid by accident, and unhide it
+  // instead if you can -- this flag turns the archive back on wholesale.
+  INGEST_INCLUDE_HIDDEN: false,
+
+  // Only tabs whose NAME matches this regular expression are ingested. Empty
+  // means no name filter at all.
+  //
+  // The workbook accumulates a tab per week and never loses one, so "every tab
+  // that parses" eventually means "every student ever enrolled, at whatever
+  // fees they were charged at the time". Pinning the academic year is what
+  // keeps an ingest about the students who are here now.
+  //
+  // A pattern that matches NOTHING is a loud error, not an empty run: an
+  // ingest that silently applies zero tabs reports success and changes
+  // nothing, which is indistinguishable from working.
+  INGEST_TAB_PATTERN: '',
+
+  // Which academic year's tabs to ingest.
+  //
+  //   'current'  the year today falls in — rolls over on 1 August by itself
+  //   '2026'     pin to 2026-27, for reprocessing a past year deliberately
+  //   ''         off; fall back to INGEST_TAB_PATTERN and the hidden rule alone
+  //
+  // 'current' rather than a hardcoded year deliberately. A pinned 2026 keeps
+  // working until next August and then silently ingests last year's tabs
+  // forever — the precise failure this is here to prevent, and one that
+  // reports success the whole time it is happening.
+  INGEST_ACADEMIC_YEAR: 'current',
+
+  // August starts the academic year, so Aug 2026 -> Jul 2027 (fall, winter,
+  // spring and summer terms) is one year, named 2026.
+  ACADEMIC_YEAR_START_MONTH: 8,
+
+  // How many tabs one runIngest() applies before stopping and telling you how
+  // many are left. Apps Script kills a function at six minutes, and each tab
+  // costs a full re-read of a ~10,000-row master; a first run over a term of
+  // weekly tabs would die part-way with no record of where it got to. The
+  // ledger makes stopping safe -- re-run to continue where it left off.
+  INGEST_MAX_TABS_PER_RUN: 5,
 
   // --- Registrar (Colleague) source -> master mapping ---------------------
   // Explicit pairs, deliberately. The legacy config expressed this as two
@@ -164,6 +210,11 @@ var CONFIG_DEFAULTS_ = {
   COL_LEVEL: 'Level',
   COL_ENROL_TYPE: 'EnrolType',                   // renamed from 'Column 9'
   COL_OPTIN_FEE: 'Optin Fee',                    // QUALIFYING (stored as TEXT)
+  // Running count of cards replaced for this student. Written by the staff
+  // app's assign button when it supersedes a card that already worked; a first
+  // issue is not a replacement. Nothing read or wrote this column before --
+  // it existed in the master and in this config and was used nowhere, so the
+  // count staff were being asked about was not being kept anywhere.
   COL_REPLACEMENTS: 'Replacements',
   COL_BADGE_ID: 'UPASSID',
   COL_ACTIVE: 'Active',                          // appended at cutover
@@ -180,6 +231,101 @@ var CONFIG_DEFAULTS_ = {
   // SLBUO is deliberately absent: it is the Orillia levy and never entitles a
   // student to Thunder Bay Transit.
   QUALIFYING_FEE_COLUMNS: ['SLBUS', 'Optin Fee'],
+
+  // --- EnrolType is an activation input, not a label ----------------------
+  //
+  // A student charged through tuition ('Auto Enrolled') may request an opt-out
+  // under the current policy and be approved. Their SLBUS is the REGISTRAR'S
+  // and is stamped back from the weekly file on every ingest, so the counter
+  // cannot zero it -- which means the EnrolType marker is the only thing in
+  // the system that can take an approved opt-out off the bus. Treating this
+  // column as decoration leaves every refunded student riding.
+  //
+  // Matched with normalize_(), so 'Opt-Out Fee Refunded' and
+  // 'opt out fee refunded' are the same value.
+  ENROL_OPTED_OUT: ['Opt-Out Fee Refunded', 'Fee Removed'],
+
+  // NOTE: the EnrolType column is a dropdown in the spreadsheet. Add
+  // 'Auto Enrolled' to its data-validation list BEFORE the next ingest, or
+  // every renamed cell is flagged invalid -- and if the rule is set to reject
+  // rather than warn, the write fails outright.
+
+  // EnrolType values that entitle a student to ride with NO fee in either
+  // column. EMPTY until confirmed, deliberately: 'Staff' and 'HUM101' are both
+  // plausibly fee-exempt, and guessing wrong here either puts people on a bus
+  // who should not be on it or takes people off who should. An empty list
+  // changes nothing -- those students read as NO_QUALIFYING_FEE today and will
+  // keep doing so until somebody says otherwise.
+  // EnrolType values that entitle a student to ride with NO fee in either
+  // column. These people are on the bus by entitlement rather than by payment,
+  // so the fee test is skipped for them entirely -- they still need a card and
+  // a Thunder Bay campus like everybody else.
+  ENROL_FEE_EXEMPT: ['Staff', 'HUM101', 'IAP'],
+
+  // The full set, for the staff app's dropdown and so an unrecognised value in
+  // the column can be reported rather than silently ignored.
+  // In the sheet's dropdown order, so the app and the spreadsheet read the same.
+  ENROL_TYPES: ['Auto Enrolled', 'Opt-in', 'HUM101', 'Staff', 'Fee Removed',
+                'Opt-Out Fee Refunded', 'IAP', 'Not Enrolled'],
+
+  // The only values a staff member may set by hand.
+  //
+  // Everything else is excluded on purpose. 'Opt-in' and 'Opt-Out Fee Refunded'
+  // carry MONEY: setting them from a dropdown would put a student on or off the
+  // bus with no amount, no method, no receipt and no dated ledger row -- and
+  // the 15 September reset reads that ledger to tell a payment made this year
+  // from last year's leftover. A hand-set 'Opt-in' would be wiped in September
+  // with nothing anywhere to show the student ever paid.
+  //
+  // 'Auto Enrolled' and 'Not Enrolled' are excluded too: they follow SLBUS, and
+  // a hand-set value would be overwritten by the next ingest anyway.
+  ENROL_MANUAL_VALUES: ['Staff', 'HUM101', 'IAP'],
+
+  // Old spellings and their replacements, applied token by token to every
+  // EnrolType cell the ingest visits. The rename happens as a side effect of
+  // the ordinary weekly run rather than as a migration script somebody has to
+  // remember to execute -- and it reaches cells the derivation cannot touch,
+  // like 'Auto Enrol, Opt-Out Fee Refunded', where only the one token changes
+  // and the opt-out marker is left exactly where it is.
+  //
+  // Leave the old entry here permanently. Removing it once the sheet looks
+  // clean would strand any row that was hidden, filtered out, or added from a
+  // stale copy after the rename.
+  ENROL_ALIASES: [
+    { from: 'Auto Enrol', to: 'Auto Enrolled' }
+  ],
+
+  // --- EnrolType derived from the registrar levy --------------------------
+  //
+  // A student the registrar charges (SLBUS != 0) is automatically enrolled; a
+  // student they charge nothing is not. The ingest keeps these two in step
+  // with SLBUS so the column means something on every row rather than only on
+  // the rows somebody has touched.
+  //
+  // Both take the double L, which is standard in Canadian and British English
+  // for the inflected form: 'enrol' -> 'enrolled', though the noun stays
+  // 'enrolment' with one. The sheet's original 'Auto Enrol' is migrated by
+  // ENROL_ALIASES above rather than left to drift alongside the new spelling.
+  ENROL_AUTO_TEXT: 'Auto Enrolled',
+  ENROL_NOT_ENROLLED_TEXT: 'Not Enrolled',
+
+  // ONLY these two values are ever overwritten by that derivation. Everything
+  // else in the column is a decision a person made -- an approved opt-out, a
+  // counter payment, a staff or HUM101 or IAP entitlement -- and the registrar
+  // has no opinion about any of them.
+  //
+  // This is the guard that matters most in the whole file. Stamping 'Auto
+  // Enrol' onto every SLBUS != 0 row would put every APPROVED OPT-OUT back on
+  // the bus at the next ingest: those students still carry the levy, because
+  // the refund happens in tuition and SLBUS is stamped back from the weekly
+  // file regardless. It would silently undo the thing the opt-out marker
+  // exists to record.
+  //
+  // 'Auto Enrol' stays listed as well as 'Auto Enrolled'. It is the old
+  // spelling, and dropping it would make every not-yet-renamed row look like a
+  // human decision -- so the ingest would stop maintaining those rows and
+  // leave them on the old spelling for good.
+  ENROL_DERIVED_VALUES: ['Auto Enrolled', 'Auto Enrol', 'Not Enrolled'],
   EXPORT_CAMPUSES: ['TBAY'],
   KNOWN_CAMPUSES: ['TBAY', 'ORIL', 'BARR', 'KENO'],
 
@@ -249,6 +395,48 @@ var CONFIG_DEFAULTS_ = {
   COL_EMAIL: 'Email',
   SOURCE_EMAIL_COLUMN: '',       // Colleague field name. Confirm with TSC before setting.
   SUPPORT_CONTACT: 'the LUSU U-Pass office',
+
+  // --- Annual rollover: the opt-in grace period ---------------------------
+  //
+  // Last year's opt-in keeps working into the new academic year so nobody is
+  // refused at a farebox in the first weeks of September over a charge the
+  // registrar has not applied yet. On this date the grace ends: Optin Fee goes
+  // to zero and the opt-in marker comes off, and only a fee applied for THIS
+  // year keeps somebody riding. See Rollover.gs.
+  OPTIN_RESET_MONTH: 9,
+  OPTIN_RESET_DAY: 15,
+
+  // What a cleared opt-in cell is set to. Written as text in the master's own
+  // currency format rather than the number 0, so the column stays uniform and
+  // parseMoney_ reads it the same way as every other cell.
+  OPTIN_RESET_VALUE: 'CA$0.00',
+
+  // Identifies the opt-in marker inside EnrolType. Deliberately does NOT match
+  // 'Opt-Out Fee Refunded', which lives in the same column and records a refund
+  // rather than an entitlement -- clearing that would erase the evidence for a
+  // refund somebody actually received.
+  OPTIN_MARKER_PATTERN: 'opt[\\s._-]*in(\\s+fee)?',
+
+  // What the staff app writes into EnrolType when it records an opt-in. Must
+  // be matched by OPTIN_MARKER_PATTERN above, or the September reset will
+  // zero the fee and leave the marker behind -- which reads as "opted in but
+  // never paid" and is worse than either state on its own.
+  OPTIN_MARKER_TEXT: 'Opt-in',
+
+  // What the staff app writes into EnrolType when an opt-out is approved for a
+  // student charged through tuition. Must appear in ENROL_OPTED_OUT above, or
+  // the marker is written and then ignored by the activation rule -- the
+  // student stays on the bus and the record says they should not be.
+  ENROL_OPTED_OUT_TEXT: 'Opt-Out Fee Refunded',
+
+  // Currency prefix for cells this system writes. The master holds three
+  // different hand-typed formats today; everything written from here uses one.
+  OPTIN_CURRENCY_PREFIX: 'CA$',
+
+  // Typo guard on the amount a staff member types, NOT an eligibility rule --
+  // that stays "not zero, whatever it was worth", because rates change yearly.
+  // This only stops a fat-fingered 28200 reaching a cell nobody reads again.
+  OPTIN_MAX_AMOUNT: 1000,
 
   // --- Alerting -----------------------------------------------------------
   // A distribution list, never a single rotating officer's mailbox.
