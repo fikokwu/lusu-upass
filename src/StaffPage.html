@@ -78,6 +78,8 @@
   .verdict .says { font-size: 14px; margin-top: 2px; font-weight: 600; }
   .verdict.yes .says { color: var(--ok); }
   .verdict.no  .says { color: var(--bad); }
+  .verdict .type { font-size: 13.5px; font-weight: 600; margin-top: 1px; opacity: .85; }
+  .verdict .type.missing { font-weight: 400; font-style: italic; opacity: .6; }
   .verdict .facts { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
 
   /* --- the pipeline: where this student is stuck --- */
@@ -310,7 +312,9 @@ function doSearch() {
       var row = el('div', null, 'qrow');
       var left = el('div');
       left.appendChild(el('div', (s.firstName + ' ' + s.lastName).trim(), 'nm'));
-      left.appendChild(el('div', 'ID ' + s.studentId + ' · ' + (s.campus || 'campus unknown') +
+      var kind = [s.statusLabel, s.levelLabel].filter(String).join(' · ');
+      left.appendChild(el('div', 'ID ' + s.studentId +
+        (kind ? ' · ' + kind : '') + ' · ' + (s.campus || 'campus unknown') +
         (s.active ? ' · active' : ' · not active'), 'mt'));
       row.appendChild(left);
       var pick = el('button', 'Open', 'go');
@@ -350,9 +354,19 @@ function renderStudent(s) {
   // 1. THE ANSWER, before anything else. The student asked one question.
   var v = el('div', null, 'verdict ' + (s.active ? 'yes' : 'no'));
   v.appendChild(el('div', name, 'who'));
+
+  // What kind of student, on its own line under the name. A part-time graduate
+  // and a full-time undergraduate get handled differently at a counter, and
+  // 'F' / 'UG' are obvious to whoever has worked here a year and opaque to
+  // whoever started last week.
+  var type = [s.statusLabel, s.levelLabel].filter(String).join(' · ');
+  v.appendChild(el('div', type || 'Student type not recorded',
+    'type' + (type ? '' : ' missing')));
+
   v.appendChild(el('div', s.active
     ? 'Their card works — they can ride today'
     : 'Their card does not work', 'says'));
+
   var facts = 'ID ' + s.studentId + ' · ' + (s.campus || 'campus unknown') +
     ' · card ' + (s.badgeId || 'none') +
     (s.enrolType ? ' · ' + s.enrolType : '');
@@ -821,9 +835,10 @@ function renderQueues() {
       var row = el('div', null, 'qrow');
       var left = el('div');
       left.appendChild(el('div', r.name || '(no name on file)', 'nm'));
-      left.appendChild(el('div', 'ID ' + r.studentId + ' · row ' + r.row +
+      left.appendChild(el('div', 'ID ' + r.studentId +
+        (r.studentType ? ' · ' + r.studentType : '') +
         ' · ' + (r.campus || 'campus unknown') +
-        (r.enrolType ? ' · ' + r.enrolType : ''), 'mt'));
+        (r.enrolType ? ' · ' + r.enrolType : '') + ' · row ' + r.row, 'mt'));
       row.appendChild(left);
       var open = el('button', 'Open', 'go');
       open.onclick = function () {

@@ -17,7 +17,7 @@ const FILES = [
 const EXPOSE = [
   'assertStaff_', 'staffSearchRows_', 'describeStudent_', 'validateBadgeAssignment_',
   'applyBadgeFeedOverlay_', 'INACTIVE_REASONS', 'reasonText_', 'REASON_TEXT_',
-  'mergeBadgeSources_', 'readObjects_', 'CONFIG_', 'field_'
+  'mergeBadgeSources_', 'codeLabel_', 'readObjects_', 'CONFIG_', 'field_'
 ];
 const load = () => loadScope(FILES, EXPOSE);
 
@@ -440,4 +440,45 @@ test('the duplicate-card guard sees the cleaned number, not the raw scan', () =>
   assert.throws(
     () => S.validateBadgeAssignment_('500', '292235519', list, cfg),
     /already recorded against student 501/);
+});
+
+// --- what kind of student -------------------------------------------------
+
+test('status and level are spelled out for the counter', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // 'F' and 'UG' are obvious to whoever has worked the counter for a year and
+  // opaque to whoever started last week. The app is read by both.
+  const d = S.describeStudent_(rows(S, [r('500', { status: 'F' })])[0], cfg);
+  assert.strictEqual(d.status, 'F');
+  assert.strictEqual(d.statusLabel, 'Full-time');
+  assert.strictEqual(d.levelLabel, 'Undergraduate');
+});
+
+test('a part-time graduate reads as one', () => {
+  const S = load();
+  const list = S.readObjects_(fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    ['500', 'Ada', 'L', 'CA$0.00', 'CA$0.00', 'P', 'TBAY', 'GR', '', '', '', '35519']
+  ]), []).rows;
+  const d = S.describeStudent_(list[0], S.CONFIG_());
+  assert.strictEqual(d.statusLabel, 'Part-time');
+  assert.strictEqual(d.levelLabel, 'Graduate');
+});
+
+test('an undocumented code is echoed, not blanked', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // The master carries values nobody documented -- a fourth campus, 'KENO',
+  // turned up that way. A code the app cannot name is still information a
+  // staff member can act on, and hiding it hides that it exists.
+  assert.strictEqual(S.codeLabel_('XY', cfg.STUDENT_STATUSES), 'XY');
+  assert.strictEqual(S.codeLabel_('', cfg.STUDENT_STATUSES), '');
+  assert.strictEqual(S.codeLabel_(null, cfg.STUDENT_LEVELS), '');
+});
+
+test('the code is matched however it is cased or spaced', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  assert.strictEqual(S.codeLabel_(' f ', cfg.STUDENT_STATUSES), 'Full-time');
+  assert.strictEqual(S.codeLabel_('ug', cfg.STUDENT_LEVELS), 'Undergraduate');
 });

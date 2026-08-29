@@ -112,6 +112,9 @@ function describeStudent_(row, cfg) {
     lastName: String(field_(row, cfg.COL_LAST_NAME) || ''),
     campus: d.campus,
     status: String(field_(row, cfg.COL_STATUS) || ''),
+    level: String(field_(row, cfg.COL_LEVEL) || ''),
+    statusLabel: codeLabel_(field_(row, cfg.COL_STATUS), cfg.STUDENT_STATUSES),
+    levelLabel: codeLabel_(field_(row, cfg.COL_LEVEL), cfg.STUDENT_LEVELS),
     badgeId: d.badgeId,
     replacements: parseMoney_(field_(row, cfg.COL_REPLACEMENTS)),
     optInFee: parseMoney_(field_(row, cfg.COL_OPTIN_FEE)),
@@ -282,6 +285,13 @@ function staffWorklist() {
       name: (d.firstName + ' ' + d.lastName).trim(),
       campus: d.campus,
       enrolType: d.enrolType,
+      // What kind of student, at a glance. A part-time graduate and a
+      // full-time undergraduate get handled differently at the counter, and
+      // opening each record to find out is what makes a queue slow.
+      studentType: [
+        codeLabel_(d.status, cfg.STUDENT_STATUSES),
+        codeLabel_(d.level, cfg.STUDENT_LEVELS)
+      ].filter(String).join(' · '),
       row: d.row
     };
 

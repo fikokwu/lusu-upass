@@ -286,6 +286,23 @@ function normaliseScannedBadge_(raw, facilityCodes, minDigits, maxDigits) {
   return { badgeId: digits, notes: notes };
 }
 
+/**
+ * Spell out a registrar code. Pure.
+ *
+ * An unrecognised code is returned AS ITSELF rather than blanked: the master
+ * carries values nobody documented (a fourth campus, 'KENO', turned up that
+ * way), and a code the app cannot name is still information a staff member can
+ * act on. Silently dropping it would hide the fact that it exists.
+ */
+function codeLabel_(code, pairs) {
+  var c = String(code == null ? '' : code).trim();
+  if (!c) return '';
+  var hit = (pairs || []).filter(function (p) {
+    return normalize_(p.code) === normalize_(c);
+  })[0];
+  return hit ? hit.label : c;
+}
+
 /** Split an array into fixed-size chunks (for CacheService 100KB/key limits). */
 function chunk_(arr, size) {
   var out = [];
@@ -303,6 +320,7 @@ if (typeof module !== 'undefined' && module.exports) {
     isPlausibleBadgeId_: isPlausibleBadgeId_,
     pimToken_: pimToken_,
     toTime_: toTime_,
+    codeLabel_: codeLabel_,
     normaliseScannedBadge_: normaliseScannedBadge_,
     academicYearOf_: academicYearOf_,
     academicYearOfTabName_: academicYearOfTabName_,

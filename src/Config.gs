@@ -228,6 +228,18 @@ var CONFIG_DEFAULTS_ = {
   COL_SLBUS: 'SLBUS',                            // Thunder Bay bus levy — QUALIFYING
   COL_SLBUO: 'SLBUO',                            // Orillia bus levy — NOT qualifying
   COL_STATUS: 'Status',
+  // What the registrar's codes mean, spelled out. 'F' and 'P' are obvious to
+  // whoever has worked the counter for a year and opaque to whoever started
+  // last week, and the staff app is read by both. Pairs rather than an object
+  // so an unrecognised code is echoed as itself instead of vanishing.
+  STUDENT_STATUSES: [
+    { code: 'F', label: 'Full-time' },
+    { code: 'P', label: 'Part-time' }
+  ],
+  STUDENT_LEVELS: [
+    { code: 'UG', label: 'Undergraduate' },
+    { code: 'GR', label: 'Graduate' }
+  ],
   COL_CAMPUS: 'Campus',
   COL_LEVEL: 'Level',
   COL_ENROL_TYPE: 'EnrolType',                   // renamed from 'Column 9'
