@@ -16,6 +16,18 @@
  * project outright. Renaming these back would break deployment, not just
  * these two calls.
  */
+/**
+ * Inline another HTML file into a page template.
+ *
+ * Apps Script has no asset pipeline and no way to serve a static file, so a
+ * shared fragment -- the brand mark, here -- is pulled in at render time. This
+ * is why the pages are createTemplateFromFile rather than createHtmlOutput:
+ * scriptlets only run on a template.
+ */
+function include(name) {
+  return HtmlService.createHtmlOutputFromFile(name).getContent();
+}
+
 function doGet(e) {
   var page = (e && e.parameter && e.parameter.page) || 'student';
 

@@ -1,0 +1,22 @@
+<!--
+  LUSU brand mark, included by StaffPage.html and StudentPage.html through
+  include() in WebApp.gs.
+
+  It lives in its own file so the real asset can be dropped in without touching
+  either page. Replace everything below the comment with either:
+
+    - the logo as inline SVG (best: it scales, stays crisp, and recolours with
+      currentColor), or
+    - <img src="data:image/png;base64,..." alt="LUSU" class="logo">
+
+  An external <img src="https://..."> also works, but a page that has to reach
+  the network to render its own header will show a broken image the first time
+  the host is slow or blocked, so the asset is better embedded.
+
+  Until then this is a typographic wordmark in the brand colours. It is
+  deliberately plain rather than an approximation of the real mark: a logo that
+  is nearly right reads as a counterfeit of itself.
+-->
+<span class="wordmark" aria-label="LUSU">
+  <span class="wordmark-l">LUSU</span>
+</span>

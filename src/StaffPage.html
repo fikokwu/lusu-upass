@@ -9,18 +9,32 @@
      search box is the front door, one student fills the screen, and the fix
      for each blocker sits under the step it belongs to.
      --------------------------------------------------------------------- */
+  /* LUSU brand. Navy carries the chrome, cyan is the highlight.
+     Sampled by eye from the logo -- correct these two lines and the whole
+     app follows. Everything else is derived from them.
+
+     Brand colours are used for IDENTITY only: the header, tabs, buttons,
+     focus. Status stays green/amber/red, because "this student cannot ride"
+     must not be a shade of the same blue as the header -- brand consistency
+     is not worth a staff member missing a blocked pass. */
   :root {
-    --bg: #ffffff; --fg: #16181d; --muted: #5c6470; --line: #dfe3e9;
-    --panel: #f6f7f9; --panel2: #eceff3; --accent: #1a4d8f;
-    --ok: #146c43; --okbg: #e8f5ee; --warn: #8a5a00; --warnbg: #fdf4e3;
-    --bad: #a5231c; --badbg: #fdeceb;
+    --navy: #103F6C; --navy-dark: #0B2E50; --cyan: #29ABE2;
+    --bg: #ffffff; --fg: #15202b; --muted: #55677a; --line: #dbe4ed;
+    --panel: #f4f7fa; --panel2: #e6eef6;
+    --accent: var(--navy);           /* cyan on white is ~2.6:1 — too low for text */
+    --onbrand: #ffffff;
+    --ok: #10664a; --okbg: #e6f4ee; --warn: #85560a; --warnbg: #fdf3e0;
+    --bad: #a3241d; --badbg: #fceceb;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #14161a; --fg: #e8eaed; --muted: #9aa3ae; --line: #2c3038;
-      --panel: #1c1f25; --panel2: #23272e; --accent: #7fb0ee;
-      --ok: #6fcf97; --okbg: #16261d; --warn: #e0b252; --warnbg: #2a2213;
-      --bad: #f08a84; --badbg: #331c1a;
+      --navy: #0F3A63; --navy-dark: #091F38; --cyan: #45BBEE;
+      --bg: #0d1620; --fg: #e6edf4; --muted: #90a3b6; --line: #22303e;
+      --panel: #14202c; --panel2: #1c2b39;
+      --accent: var(--cyan);         /* on dark the cyan is the readable one */
+      --onbrand: #ffffff;
+      --ok: #5fcf9b; --okbg: #10261e; --warn: #e3b45f; --warnbg: #2a2213;
+      --bad: #f3908a; --badbg: #331b1a;
     }
   }
   * { box-sizing: border-box; }
@@ -29,22 +43,40 @@
     font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
   header {
-    border-bottom: 1px solid var(--line); padding: 10px 16px;
-    display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+    background: var(--navy); color: var(--onbrand);
+    padding: 10px 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+    border-bottom: 3px solid var(--cyan);
   }
-  h1 { font-size: 15px; margin: 0; font-weight: 650; white-space: nowrap; }
-  .sub { color: var(--muted); font-size: 12.5px; margin-left: auto; }
+  header .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .logo, .wordmark { height: 26px; display: block; }
+  .wordmark {
+    font-weight: 800; font-size: 22px; letter-spacing: .06em; line-height: 26px;
+    color: var(--onbrand);
+  }
+  h1 {
+    font-size: 14px; margin: 0; font-weight: 500; white-space: nowrap;
+    padding-left: 11px; border-left: 1px solid rgba(255,255,255,.32);
+    opacity: .93;
+  }
+  .sub { font-size: 12.5px; margin-left: auto; opacity: .8; }
   .banner { padding: 10px 16px; font-size: 13px; border-bottom: 1px solid var(--line); }
   .banner.bad { background: var(--badbg); color: var(--bad); }
   .banner b { font-weight: 650; }
 
-  nav { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+  nav {
+    display: flex; gap: 2px; padding: 0 12px;
+    border-bottom: 1px solid var(--line); background: var(--panel);
+  }
   nav button {
-    background: none; border: 0; border-bottom: 2px solid transparent;
+    background: none; border: 0; border-bottom: 3px solid transparent;
     padding: 10px 14px; font: inherit; font-size: 14px; color: var(--muted); cursor: pointer;
+    margin-bottom: -1px;
   }
   nav button:hover { color: var(--fg); }
-  nav button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+  nav button[aria-selected="true"] {
+    color: var(--fg); border-bottom-color: var(--cyan); font-weight: 600;
+    background: var(--bg);
+  }
   nav .pill {
     display: inline-block; margin-left: 6px; font-size: 11px; padding: 0 6px;
     border-radius: 9px; background: var(--panel2); color: var(--muted);
@@ -64,7 +96,10 @@
     border: 1px solid var(--line); border-radius: 8px;
     background: var(--bg); color: var(--fg);
   }
-  .searchbar input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .searchbar input:focus { outline: 2px solid var(--cyan); outline-offset: -1px; }
+  .row2 input:focus, .row2 select:focus, .qhead input:focus {
+    outline: 2px solid var(--cyan); outline-offset: -1px;
+  }
   .hint { color: var(--muted); font-size: 12px; margin: 0 0 16px; }
 
   /* --- the verdict, first thing on the screen --- */
@@ -89,6 +124,7 @@
     padding: 9px 11px; background: var(--panel);
   }
   .step.done { border-color: var(--ok); }
+  .step:first-child { border-left: 3px solid var(--cyan); }
   .step.block { border-color: var(--bad); background: var(--badbg); }
   .step .n { font-size: 11px; color: var(--muted); letter-spacing: .05em; }
   .step .t { font-weight: 600; font-size: 13.5px; margin-top: 1px; }
@@ -119,7 +155,8 @@
   }
   button.go:hover:not(:disabled) { border-color: var(--accent); }
   button.go:disabled { opacity: .55; cursor: default; }
-  button.go.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.go.primary { background: var(--navy); border-color: var(--navy); color: var(--onbrand); }
+  button.go.primary:hover:not(:disabled) { background: var(--navy-dark); border-color: var(--navy-dark); }
   button.go.danger { color: var(--bad); }
   button.link {
     background: none; border: 0; padding: 0; font: inherit; font-size: 12.5px;
@@ -192,8 +229,11 @@
 <body>
 
 <header>
-  <h1>LUSU U-Pass — Staff</h1>
-  <div class="sub" id="who">Loading…</div>
+  <div class="brand">
+    <?!= include('Logo'); ?>
+    <h1>U-Pass &mdash; Staff</h1>
+  </div>
+  <div class="sub" id="who">Loading&hellip;</div>
 </header>
 
 <div class="banner bad" id="banner" hidden></div>

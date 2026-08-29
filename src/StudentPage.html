@@ -3,14 +3,18 @@
 <head>
 <base target="_top">
 <style>
+  /* Same brand tokens as the staff page — see StaffPage.html for why the
+     status colours stay green/amber rather than following the brand. */
   :root {
-    --bg: #ffffff; --fg: #16181d; --muted: #5c6470; --line: #dfe3e9;
-    --panel: #f6f7f9; --ok: #146c43; --okbg: #e8f5ee; --warn: #8a5a00; --warnbg: #fdf4e3;
+    --navy: #103F6C; --cyan: #29ABE2; --onbrand: #ffffff;
+    --bg: #ffffff; --fg: #15202b; --muted: #55677a; --line: #dbe4ed;
+    --panel: #f4f7fa; --ok: #10664a; --okbg: #e6f4ee; --warn: #85560a; --warnbg: #fdf3e0;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #14161a; --fg: #e8eaed; --muted: #9aa3ae; --line: #2c3038;
-      --panel: #1c1f25; --ok: #6fcf97; --okbg: #16291f; --warn: #e0b252; --warnbg: #2a2213;
+      --navy: #0F3A63; --cyan: #45BBEE;
+      --bg: #0d1620; --fg: #e6edf4; --muted: #90a3b6; --line: #22303e;
+      --panel: #14202c; --ok: #5fcf9b; --okbg: #10261e; --warn: #e3b45f; --warnbg: #2a2213;
     }
   }
   * { box-sizing: border-box; }
@@ -18,9 +22,20 @@
     margin: 0; background: var(--bg); color: var(--fg);
     font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
-  main { max-width: 560px; margin: 0 auto; padding: 32px 20px 48px; }
-  h1 { font-size: 15px; font-weight: 650; letter-spacing: .02em; color: var(--muted);
-       text-transform: uppercase; margin: 0 0 24px; }
+  header {
+    background: var(--navy); color: var(--onbrand); border-bottom: 3px solid var(--cyan);
+    padding: 14px 20px; display: flex; align-items: center; gap: 11px;
+  }
+  .logo, .wordmark { height: 26px; display: block; }
+  .wordmark {
+    font-weight: 800; font-size: 22px; letter-spacing: .06em; line-height: 26px;
+    color: var(--onbrand);
+  }
+  h1 {
+    font-size: 14px; margin: 0; font-weight: 500; letter-spacing: .01em;
+    padding-left: 11px; border-left: 1px solid rgba(255,255,255,.32); opacity: .93;
+  }
+  main { max-width: 560px; margin: 0 auto; padding: 30px 20px 48px; }
   .card { border: 1px solid var(--line); border-radius: 10px; padding: 20px; background: var(--panel); }
   .card.active { background: var(--okbg); border-color: var(--ok); }
   .card.inactive { background: var(--warnbg); border-color: var(--warn); }
@@ -34,9 +49,12 @@
 </style>
 </head>
 <body>
+<header>
+  <?!= include('Logo'); ?>
+  <h1>U-Pass</h1>
+</header>
 <main>
-  <h1>Lakehead U-Pass</h1>
-  <div id="out"><p class="loading">Checking your U-Pass…</p></div>
+  <div id="out"><p class="loading">Checking your U-Pass&hellip;</p></div>
 </main>
 
 <script>
