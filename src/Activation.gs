@@ -677,22 +677,26 @@ var ABSENCE_STREAK_HEADERS =
   ['StudentID', 'ConsecutiveIngests', 'FirstAbsentAt', 'LastAbsentAt', 'JudgedAgainst'];
 
 /**
- * Refuse to age out a roster when too much of it is missing at once. Pure.
+ * Refuse to age out a roster while the absent set is still ambiguous. Pure.
  *
- * The same shape as assertOrphanRateAcceptable_ on the badge feed, and for the
- * same reason: past a certain fraction, "these students left" stops being the
- * likely explanation.
+ * The measured case: a FALL 2026 AUG 24 tab — dated before term starts — is
+ * missing 914 of the 2137 currently-riding students. About 3,000 people
+ * graduated in 2026 across all campuses, so a real share of that 914 HAS left
+ * and should be aged out. The rest are continuing students who have not
+ * registered for the term yet.
  *
- * The real numbers are what argue for this. A single FALL 2026 AUG 24 tab —
- * dated before term starts — is missing 40% of the master, 914 of them
- * currently riding. Almost none of those people graduated; the tab is early
- * and most of them have not registered yet. Left unguarded, three ingests in
- * that state would mark all 914 NOT_CURRENT_STUDENT and take them off the bus.
+ * From one tab those two groups are indistinguishable, and they need opposite
+ * treatment. What separates them is time: a continuing student reappears in a
+ * later weekly file and their streak clears; a graduate never does. So the
+ * streak is the instrument that tells them apart — and this guard exists to
+ * stop it running during the weeks when it cannot, rather than to claim that
+ * nobody graduated.
  *
- * At the genuine annual rollover this WILL block, which is exactly when it
- * should: a near-total roster change is indistinguishable from a partial file,
- * and the difference is a decision a person makes rather than one a threshold
- * makes for them.
+ * Expect it to block through registration and pass on its own once the intake
+ * settles, at which point the remaining absentees are the ones worth acting
+ * on. It will block again at every annual rollover, which is when it matters
+ * most: a genuine roster change and a truncated upload look identical from the
+ * data, and the difference is a judgement a person makes.
  */
 function assertAbsenceRateAcceptable_(absent, exportable, cfg) {
   var min = cfg.MIN_ABSENCE_SAMPLE || 50;
@@ -706,14 +710,15 @@ function assertAbsenceRateAcceptable_(absent, exportable, cfg) {
     'BLOCKED: ' + absent + ' of ' + exportable + ' currently-riding students (' +
     pct.toFixed(1) + '%) are missing from the registrar file, over the ' + limit +
     '% limit. Refusing to advance absence streaks.\n' +
-    'That many people did not graduate at once. The usual cause is a tab from ' +
-    'before registration closed, or a partial upload — and acting on it would ' +
-    'take every one of them off the bus after ' + (cfg.STALE_ROW_INGESTS || 3) +
-    ' runs.\n' +
-    'The ingest itself completed; only the ageing-out was skipped. Check the ' +
-    'tab is the full current roster, then raise INGEST_CURRENT_TABS to span ' +
-    'more of the term, or ABSENCE_ALERT_PCT if this really is the annual ' +
-    'rollover.'
+    'Some of them have genuinely left and some have simply not registered for ' +
+    'the term yet, and one file cannot tell those apart — but the two need ' +
+    'opposite treatment, and acting now would take every one of them off the ' +
+    'bus after ' + (cfg.STALE_ROW_INGESTS || 3) + ' runs.\n' +
+    'The ingest itself completed; only the ageing-out was skipped. Keep running ' +
+    'the weekly ingest: continuing students reappear and drop out of this count, ' +
+    'and once it settles the remainder are the ones worth acting on. If it has ' +
+    'settled and is still over the limit, that is a real figure — raise ' +
+    'ABSENCE_ALERT_PCT deliberately.'
   );
 }
 

@@ -215,6 +215,77 @@ function tabNameInAcademicYear_(name, academicYear, startMonth) {
   return got.year === academicYear;
 }
 
+/**
+ * Clean up a card number typed or SCANNED at the counter. Pure.
+ *
+ * A barcode or RFID reader is a keyboard that types very fast and presses
+ * Enter, and what it types is not always the number printed on the card:
+ *
+ *   - Readers append CR/LF and some prepend a symbology character, so the
+ *     value arrives with punctuation around it. Everything non-numeric goes.
+ *
+ *   - An RFID reader often emits the FULL credential -- facility code plus
+ *     card number, '2922' + '35519' -> '292235519', the same concatenation
+ *     pimToken_ builds. Stored raw, the export would then emit
+ *     '2922292235519' and Transit would refuse a card the student is holding.
+ *     Nine digits is inside the 4-10 plausible range, so nothing downstream
+ *     would have caught it.
+ *
+ *   - Some readers zero-pad. The card office feed does not, and badges are
+ *     compared as raw strings, so '0035519' and '35519' would become two
+ *     credentials for one physical card.
+ *
+ * Every correction is REPORTED rather than applied silently: a staff member
+ * who scans one number and sees another recorded needs to be told why, or the
+ * next thing they do is type it again by hand to "fix" it.
+ *
+ * @returns {{badgeId: string, notes: string[]}}
+ */
+function normaliseScannedBadge_(raw, facilityCodes, minDigits, maxDigits) {
+  var notes = [];
+  var text = String(raw == null ? '' : raw).trim();
+  var digits = text.replace(/\D/g, '');
+  if (digits !== text && digits) {
+    notes.push('ignored the non-numeric characters your reader added');
+  }
+  if (!digits) return { badgeId: '', notes: notes };
+
+  // Facility code prefix. Only stripped when what remains is itself a
+  // plausible badge AND the prefix is a whole facility code -- a genuine
+  // 5-digit badge starting '2922' leaves one digit behind and is left alone.
+  var bareFacility = false;
+  (facilityCodes || []).forEach(function (fc) {
+    var code = String(fc).trim();
+    if (!code || digits.indexOf(code) !== 0) return;
+    var rest = digits.slice(code.length);
+    if (!rest) {
+      // Only the facility code came through. It is four digits, so it would
+      // otherwise pass as a badge and become the credential '29222922'.
+      // A read that stopped early is far likelier than a card numbered
+      // exactly the same as its own facility code.
+      bareFacility = true;
+      return;
+    }
+    if (isPlausibleBadgeId_(rest, minDigits, maxDigits)) {
+      notes.push('removed the facility code ' + code + ' your reader included');
+      digits = rest;
+    }
+  });
+  if (bareFacility) {
+    notes.push('that is the facility code on its own — the read did not include ' +
+      'a card number');
+    return { badgeId: '', notes: notes };
+  }
+
+  var unpadded = digits.replace(/^0+/, '');
+  if (unpadded !== digits && isPlausibleBadgeId_(unpadded, minDigits, maxDigits)) {
+    notes.push('removed the leading zeros, so this matches the card office feed');
+    digits = unpadded;
+  }
+
+  return { badgeId: digits, notes: notes };
+}
+
 /** Split an array into fixed-size chunks (for CacheService 100KB/key limits). */
 function chunk_(arr, size) {
   var out = [];
@@ -232,6 +303,7 @@ if (typeof module !== 'undefined' && module.exports) {
     isPlausibleBadgeId_: isPlausibleBadgeId_,
     pimToken_: pimToken_,
     toTime_: toTime_,
+    normaliseScannedBadge_: normaliseScannedBadge_,
     academicYearOf_: academicYearOf_,
     academicYearOfTabName_: academicYearOfTabName_,
     tabNameInAcademicYear_: tabNameInAcademicYear_,

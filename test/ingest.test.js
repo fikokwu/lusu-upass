@@ -729,11 +729,14 @@ test('too many missing at once blocks the ageing-out', () => {
   const S = loadScope(FILES, EXPOSE.concat(['assertAbsenceRateAcceptable_']));
   const cfg = S.CONFIG_();
   // The measured case: a FALL 2026 AUG 24 tab, dated before term starts, is
-  // missing 914 of 2137 currently-riding students. Almost none of them
-  // graduated -- they have not registered yet. Unguarded, three ingests in
-  // that state take all 914 off the bus.
+  // missing 914 of 2137 currently-riding students. About 3,000 people graduated
+  // in 2026 across all campuses, so some of that 914 really have left -- and
+  // the rest have simply not registered yet. One file cannot tell them apart,
+  // they need opposite treatment, and acting now takes all 914 off the bus
+  // after three runs.
   assert.throws(() => S.assertAbsenceRateAcceptable_(914, 2137, cfg), /BLOCKED/);
-  assert.throws(() => S.assertAbsenceRateAcceptable_(914, 2137, cfg), /did not graduate at once/);
+  assert.throws(() => S.assertAbsenceRateAcceptable_(914, 2137, cfg),
+    /not registered for the term yet/);
 });
 
 test('an ordinary trickle of departures is allowed through', () => {

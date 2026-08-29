@@ -194,12 +194,18 @@ var CONFIG_DEFAULTS_ = {
   // CURRENTLY RIDING roster is missing from the registrar file at once.
   //
   // Measured, not guessed: a single FALL 2026 AUG 24 tab -- dated before term
-  // starts -- is missing 914 of the riders. Almost none of them graduated;
-  // they simply have not registered yet. Unguarded, three ingests in that
-  // state would take all 914 off the bus.
+  // starts -- is missing 914 of the 2137 riders. About 3,000 people graduated
+  // in 2026 across all campuses, so a real share of that 914 HAS left; the
+  // rest are continuing students who have not registered yet. One file cannot
+  // tell them apart, and they need opposite treatment.
   //
-  // At the genuine annual rollover this WILL block. That is when it matters
-  // most: a near-total roster change and a partial upload look identical from
+  // Time is what separates them: a continuing student reappears in a later
+  // weekly file and their streak clears, a graduate never does. This guard
+  // stops the streak running during the weeks when it cannot distinguish
+  // them. Expect it to block through registration and pass on its own.
+  //
+  // It will block again at every annual rollover, which is when it matters
+  // most: a genuine roster change and a truncated upload look identical from
   // the data, and the difference is a judgement a person makes.
   ABSENCE_ALERT_PCT: 15,
   // Below this many riders the check is skipped -- on a small staging copy a

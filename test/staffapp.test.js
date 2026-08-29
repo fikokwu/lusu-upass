@@ -363,3 +363,81 @@ test('the merge normalises IDs on both sides and drops empty cards', () => {
   );
   assert.deepStrictEqual(Object.keys(m.byId), ['2348']);
 });
+
+// --- scanning a card at the counter ---------------------------------------
+//
+// A barcode or RFID reader is a keyboard that types fast and presses Enter,
+// and what it types is not always the number printed on the card.
+
+test('a reader that emits the full credential does not poison the export', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // '2922' + '35519' -> '292235519' is the same concatenation pimToken_ builds.
+  // Stored raw, the export would emit '2922292235519' and Transit would refuse
+  // a card the student is holding -- and nine digits is inside the 4-10
+  // plausible range, so nothing downstream would have caught it.
+  const plan = S.validateBadgeAssignment_('500', '292235519', rows(S, [r('500')]), cfg);
+  assert.strictEqual(plan.badgeId, '35519');
+  assert.match(plan.scanNotes.join(' '), /facility code 2922/);
+});
+
+test('a genuine badge that merely starts with a facility code is left alone', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // '29223' starts with '2922' but leaves one digit, which is not a plausible
+  // badge -- so there is nothing to strip.
+  const plan = S.validateBadgeAssignment_('500', '29223', rows(S, [r('500')]), cfg);
+  assert.strictEqual(plan.badgeId, '29223');
+  assert.deepStrictEqual(plan.scanNotes, []);
+});
+
+test('reader punctuation and zero-padding are cleaned and reported', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // Readers append CR/LF and some prepend a symbology character. And the card
+  // office feed does not zero-pad, while badges are compared as raw strings --
+  // so '0035519' and '35519' would become two credentials for one card.
+  const plan = S.validateBadgeAssignment_('500', ' ;0035519\r\n', rows(S, [r('500')]), cfg);
+  assert.strictEqual(plan.badgeId, '35519');
+  assert.match(plan.scanNotes.join(' '), /non-numeric/);
+  assert.match(plan.scanNotes.join(' '), /leading zeros/);
+});
+
+test('a clean scan reports nothing', () => {
+  const S = load();
+  // Silence when nothing was corrected: a note on every scan trains staff to
+  // ignore notes.
+  const plan = S.validateBadgeAssignment_('500', '35519', rows(S, [r('500')]), S.CONFIG_());
+  assert.strictEqual(plan.badgeId, '35519');
+  assert.deepStrictEqual(plan.scanNotes, []);
+});
+
+test('a bare facility code is a failed read, not a four-digit card', () => {
+  const S = load();
+  // '2922' is four digits and would otherwise pass as a badge, becoming the
+  // credential '29222922'. A read that stopped early is far likelier than a
+  // card numbered exactly the same as its own facility code.
+  assert.throws(
+    () => S.validateBadgeAssignment_('500', '2922', rows(S, [r('500')]), S.CONFIG_()),
+    /facility code on its own/);
+});
+
+test('a refusal says what the reader did, not just "invalid"', () => {
+  const S = load();
+  // Telling a staff member only "invalid" when their reader mangled the read
+  // sends them round the same loop again.
+  assert.throws(
+    () => S.validateBadgeAssignment_('500', 'ABC', rows(S, [r('500')]), S.CONFIG_()),
+    /Try scanning again/);
+});
+
+test('the duplicate-card guard sees the cleaned number, not the raw scan', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // Otherwise scanning the full credential for a card somebody else already
+  // holds would pass the conflict check and hand over their access.
+  const list = rows(S, [r('500'), r('501', { badge: '35519' })]);
+  assert.throws(
+    () => S.validateBadgeAssignment_('500', '292235519', list, cfg),
+    /already recorded against student 501/);
+});

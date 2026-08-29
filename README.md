@@ -663,21 +663,27 @@ observed**. Diff a real legacy file before `DRY_RUN` comes off.
 ## Ageing out will not fire on a partial file
 
 Measured on the real master: a single `FALL 2026 AUG 24` tab — dated before
-term starts — is missing **914 of the 2137 currently-riding students**. Almost
-none of them graduated; they have not registered yet. Unguarded, three ingests
-in that state would mark all 914 `NOT_CURRENT_STUDENT` and take them off the
-bus.
+term starts — is missing **914 of the 2137 currently-riding students**. About
+**3,000 people graduated in 2026** across all campuses, so a real share of that
+914 has genuinely left and should be aged out. The rest are continuing students
+who have not registered for the term yet.
 
-`assertAbsenceRateAcceptable_()` refuses to advance streaks past
-`ABSENCE_ALERT_PCT` of the riding roster — the same shape as
-`assertOrphanRateAcceptable_()` on the badge feed, and for the same reason:
-past a certain fraction, "these students left" stops being the likely
-explanation. The ingest itself still completes; only the ageing-out is skipped,
-and it alarms.
+From one file those two groups are indistinguishable, and they need opposite
+treatment. **What separates them is time**: a continuing student reappears in a
+later weekly file and their streak clears; a graduate never does. The streak is
+the instrument that tells them apart, and `assertAbsenceRateAcceptable_()`
+exists to stop it running during the weeks when it cannot — not to claim that
+nobody graduated.
 
-At the genuine annual rollover this **will** block, which is exactly when it
-should. A near-total roster change and a partial upload are indistinguishable
-from the data, and the difference is a judgement a person makes.
+It refuses past `ABSENCE_ALERT_PCT` of the riding roster, the same shape as
+`assertOrphanRateAcceptable_()` on the badge feed. The ingest itself still
+completes; only the ageing-out is skipped, and it alarms.
+
+**Expect it to block through registration and pass on its own** as continuing
+students reappear and drop out of the count. Once it settles, the remainder are
+the ones worth acting on. It will block again at every annual rollover, which
+is when it matters most: a genuine roster change and a truncated upload look
+identical from the data, and the difference is a judgement a person makes.
 
 Streaks also track only students who **would currently export**. Tracking every
 absent row put 5585 students in `AbsenceStreak` against the 914 who could

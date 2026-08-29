@@ -392,6 +392,14 @@ function renderStudent(s) {
   }
 
   box.appendChild(historyPanel(s));
+
+  // Focus follows the blocker, so a scanner can fire straight into the right
+  // box. Nothing is focused when the student is already sorted -- stealing the
+  // cursor then would just take it away from the search field.
+  if (blocker === 'card') {
+    var f = document.getElementById('badgefield');
+    if (f) f.focus();
+  }
 }
 
 function isTbay(s) {
@@ -610,23 +618,37 @@ function cardPanel(s, focus) {
   }
   p.appendChild(why);
 
-  var badge = input(s.badgeId ? 'New card number (replacement)' : 'Card number', '200px');
+  var badge = input(s.badgeId ? 'Scan or type the new card' : 'Scan or type the card number',
+    '230px');
+  badge.id = 'badgefield';
+  // A reader types very fast and then presses Enter, so nothing else may hold
+  // focus while a card is what this student is waiting on. Staff should be
+  // able to scan the moment the record is on screen, without reaching for the
+  // mouse first.
+  badge.autocomplete = 'off';
+
   var btn = el('button', s.badgeId ? 'Replace card' : 'Assign card',
     'go' + (focus ? ' primary' : ''));
+  var label = btn.textContent;
   btn.onclick = function () {
     clearMsg();
     btn.disabled = true; btn.textContent = 'Saving…';
     google.script.run
       .withSuccessHandler(function (res) {
-        refreshStudent(s.studentId, res.isReplacement
-          ? 'Card replaced — this is replacement #' + res.replacements + '. ' +
-            'Card ' + res.previousBadgeId + ' stops working at the next build.'
-          : 'Card ' + res.badgeId + ' assigned.');
+        // Say what the reader did. A staff member who scans one number and
+        // sees another recorded will otherwise retype it by hand to "fix" it.
+        var note = (res.scanNotes && res.scanNotes.length)
+          ? ' Your reader ' + res.scanNotes.join('; ') + '.' : '';
+        refreshStudent(s.studentId, (res.isReplacement
+          ? 'Card ' + res.badgeId + ' recorded — replacement #' + res.replacements +
+            '. Card ' + res.previousBadgeId + ' stops working at the next build.'
+          : 'Card ' + res.badgeId + ' assigned.') + note);
       })
       .withFailureHandler(function (e) {
-        btn.disabled = false;
-        btn.textContent = s.badgeId ? 'Replace card' : 'Assign card';
+        btn.disabled = false; btn.textContent = label;
         showError(e);
+        var f = document.getElementById('badgefield');
+        if (f) { f.focus(); f.select(); }
       })
       .staffAssignBadge(s.studentId, badge.value);
   };
@@ -635,6 +657,13 @@ function cardPanel(s, focus) {
   var r = el('div', null, 'row2');
   r.appendChild(badge); r.appendChild(btn);
   p.appendChild(r);
+
+  if (hasReason(s, 'NO_BADGE') || hasReason(s, 'BADGE_NOT_PLAUSIBLE')) {
+    p.appendChild(el('div',
+      'Scanners work here — just scan while this box has the cursor. The facility ' +
+      'code, leading zeros and anything else your reader adds are stripped, and ' +
+      'you are told what was removed.', 'why'));
+  }
   return p;
 }
 

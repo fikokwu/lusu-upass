@@ -149,15 +149,25 @@ function describeStudent_(row, cfg) {
  */
 function validateBadgeAssignment_(studentId, badgeId, rows, cfg) {
   var id = normalizeStudentId_(studentId);
-  var badge = String(badgeId == null ? '' : badgeId).trim();
+
+  // Typed or scanned, the value goes through the same cleanup. A reader that
+  // emits the full facility-code-plus-card credential would otherwise store a
+  // number the export turns into a credential Transit refuses.
+  var scanned = normaliseScannedBadge_(badgeId, cfg.FACILITY_CODES,
+    cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS);
+  var badge = scanned.badgeId;
 
   if (!id) throw new Error('No student ID given.');
 
   if (!isPlausibleBadgeId_(badge, cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS)) {
     throw new Error(
-      'Badge "' + badge + '" is not ' + cfg.MIN_BADGE_DIGITS + '-' +
-      cfg.MAX_BADGE_DIGITS + ' digits. The export would reject it, so it is ' +
-      'refused here instead of failing silently later.'
+      'Card "' + String(badgeId == null ? '' : badgeId).trim() + '" is not ' +
+      cfg.MIN_BADGE_DIGITS + '-' + cfg.MAX_BADGE_DIGITS + ' digits' +
+      (badge && badge !== String(badgeId).trim() ? ' (read as "' + badge + '")' : '') +
+      '. The export would reject it, so it is refused here instead of failing ' +
+      'silently later.' +
+      (scanned.notes.length ? ' Your reader ' + scanned.notes.join('; ') + '.' : '') +
+      ' Try scanning again, or type the number printed on the card.'
     );
   }
 
@@ -197,6 +207,7 @@ function validateBadgeAssignment_(studentId, badgeId, rows, cfg) {
 
   return {
     row: target._row, studentId: id, badgeId: badge, previousBadgeId: previous,
+    scanNotes: scanned.notes,
     isReplacement: isReplacement,
     replacements: parseMoney_(field_(target, cfg.COL_REPLACEMENTS)) + (isReplacement ? 1 : 0)
   };
