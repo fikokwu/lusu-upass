@@ -741,9 +741,12 @@ whatever the answer was.
   boundary is the one thing anybody will need to edit, and inside a build
   artifact it could not be diffed or corrected.
 
-  **The boundary is traced, not survey-accurate**, and the page says so in a
-  banner rather than a footnote. Near the line, staff confirm with Transit. It
-  is deliberately not wired into any automatic decision.
+  The coordinates are **digitised by hand** from the service-area map the City
+  provided for this use. That document is the authority; the trace of it is
+  accurate to within a block or so, which the page says in a banner rather than
+  a footnote — for an address near the line, staff read the City's map
+  directly. It is deliberately not wired into any automatic decision: an
+  opt-out turned on a hand-traced line is wrong in a way nobody would catch.
 
   Framed rather than inlined, so its tiles and geocoder are not fetched until
   somebody opens the tab. `doGet` serves it `ALLOWALL` — an Apps Script page

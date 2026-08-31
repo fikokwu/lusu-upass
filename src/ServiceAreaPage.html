@@ -87,9 +87,10 @@
 <body>
 
 <div class="warnbar">
-  <b>Reference only.</b> This boundary is traced from the City's published
-  service-area map and is <b>not survey-accurate</b>. Near the line, confirm
-  against Thunder Bay Transit before approving or refusing an opt-out.
+  Drawn from the service-area map the City provided. The <b>boundary is
+  digitised by hand</b> from that document, so it is accurate to within a
+  block or so &mdash; for an address close to the line, read the City's map
+  directly before approving or refusing an opt-out.
 </div>
 
 <div class="split">
@@ -135,9 +136,12 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-// Boundary and corridor rings, carried over unchanged from the traced source
-// map. They are the one thing in this page anybody will need to edit, so they
-// sit at the top as plain data rather than inside a build artifact.
+// Boundary and corridor rings, digitised from the service-area map the City
+// provided. That document is the authority; these coordinates are a hand
+// trace of it and carry a block or so of error at the margins.
+//
+// They are the one thing in this page anybody will need to edit, so they sit
+// at the top as plain data rather than buried in a build artifact.
 var BOUNDARY = [
   [48.478, -89.242], [48.470, -89.205], [48.452, -89.198], [48.428, -89.203],
   [48.400, -89.225], [48.380, -89.240], [48.360, -89.255], [48.345, -89.270],
