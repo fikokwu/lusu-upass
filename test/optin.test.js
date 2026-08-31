@@ -366,3 +366,47 @@ test('marking twice does not double up', () => {
   assert.strictEqual(
     S.addOptInMarker_(once, cfg.OPTIN_MARKER_TEXT, cfg.OPTIN_MARKER_PATTERN), once);
 });
+
+// --- an entitlement can settle the campus ---------------------------------
+
+test('HUM101 and IAP fill a blank campus with Thunder Bay', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // 954 rows on the real master have no campus at all. A HUM101 or IAP student
+  // among them is not an unknown -- the programme only runs at Thunder Bay.
+  const blankCampus = S.readObjects_(fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    ['500', 'A', 'B', 'CA$0.00', 'CA$0.00', 'F', '', 'UG', 'HUM101', '', '', '35519']
+  ]), []).rows[0];
+  const d = S.activationDecision_(blankCampus, cfg);
+  assert.strictEqual(d.campus, 'TBAY');
+  assert.strictEqual(d.campusImplied, true);
+  assert.strictEqual(d.active, true, 'entitled, carded, and now placed at Thunder Bay');
+});
+
+test('Staff does not imply a campus', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // Staff work at Orillia too, so the enrolment type says nothing about where
+  // somebody is.
+  const r0 = S.readObjects_(fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    ['500', 'A', 'B', 'CA$0.00', 'CA$0.00', 'F', '', 'UG', 'Staff', '', '', '35519']
+  ]), []).rows[0];
+  const d = S.activationDecision_(r0, cfg);
+  assert.strictEqual(d.campus, '');
+  assert.deepStrictEqual(d.reasons, ['CAMPUS_BLANK']);
+});
+
+test('a recorded campus is never overruled by the entitlement', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // 'HUM101 at ORIL' is a contradiction. Resolving it towards Thunder Bay
+  // would put an Orillia student on a Thunder Bay bus on the strength of a
+  // typo, so the recorded campus stands and DataQuality reports the conflict.
+  const r0 = S.readObjects_(fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    ['500', 'A', 'B', 'CA$0.00', 'CA$0.00', 'F', 'ORIL', 'UG', 'HUM101', '', '', '35519']
+  ]), []).rows[0];
+  const d = S.activationDecision_(r0, cfg);
+  assert.strictEqual(d.campus, 'ORIL');
+  assert.strictEqual(d.campusImplied, false);
+  assert.deepStrictEqual(d.reasons, ['CAMPUS_NOT_EXPORTED']);
+});

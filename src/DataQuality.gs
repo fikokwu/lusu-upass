@@ -29,7 +29,8 @@ var DQ_ISSUES = {
   SLBUS_ON_NON_TBAY:   'SLBUS_ON_NON_TBAY',
   SLBUO_ON_TBAY:       'SLBUO_ON_TBAY',
   NEGATIVE_FEE:        'NEGATIVE_FEE',
-  UNKNOWN_ENROL_TYPE:  'UNKNOWN_ENROL_TYPE'
+  UNKNOWN_ENROL_TYPE:  'UNKNOWN_ENROL_TYPE',
+  ENROL_CAMPUS_CONFLICT: 'ENROL_CAMPUS_CONFLICT'
 };
 
 /**
@@ -120,6 +121,22 @@ function scanRows_(rows, cfg) {
           }).join(', ') + ', which is not one of ' + (cfg.ENROL_TYPES || []).join(' | ') +
           '. The activation rule cannot act on it, so this row is decided by its ' +
           'fee columns alone.');
+      }
+    }
+
+    // An entitlement that only exists at one campus, on a row recorded at a
+    // different one. One of the two is wrong, and the activation rule will not
+    // guess: it fills a blank campus from the entitlement but never overrules
+    // a recorded one, because resolving this towards Thunder Bay would put an
+    // Orillia student on a Thunder Bay bus on the strength of a typo.
+    if (enrol && campus) {
+      var implied = impliedCampus_(enrol, cfg);
+      if (implied && normalize_(implied) !== normalize_(campus)) {
+        add(id, DQ_ISSUES.ENROL_CAMPUS_CONFLICT, 'block',
+          where + ': EnrolType "' + enrol + '" only exists at ' + implied +
+          ', but Campus says "' + campus + '". One of the two is wrong. The ' +
+          'recorded campus stands until somebody fixes it, so this student is ' +
+          'being treated as ' + campus + '.');
       }
     }
 

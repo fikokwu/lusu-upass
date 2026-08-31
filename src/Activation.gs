@@ -231,6 +231,19 @@ function normaliseEnrolSpelling_(enrolType, cfg) {
 }
 
 /**
+ * The campus an entitlement implies, or '' when it implies nothing. Pure.
+ *
+ * HUM101 and IAP are Thunder Bay programmes, so being on one settles the
+ * campus question by itself. 'Staff' does not: staff work at Orillia too.
+ */
+function impliedCampus_(enrolType, cfg) {
+  var hit = (cfg.ENROL_IMPLIES_CAMPUS || []).filter(function (r) {
+    return enrolMatches_(enrolType, [r.enrol]);
+  })[0];
+  return hit ? hit.campus : '';
+}
+
+/**
  * Decide one row. Pure.
  *
  * Collects ALL failing reasons rather than stopping at the first, because the
@@ -294,6 +307,20 @@ function activationDecision_(row, cfg) {
   // because deciding it needs the ingest history and this function is pure.
   if (row._notCurrent) reasons.push(INACTIVE_REASONS.NOT_CURRENT_STUDENT);
 
+  // An entitlement can settle the campus when the column does not. 954 rows on
+  // the real master have no campus at all, and a HUM101 or IAP student among
+  // them is not an unknown — the programme only runs at Thunder Bay.
+  //
+  // Only a BLANK is filled. A row saying HUM101 and ORIL is a contradiction,
+  // and resolving it towards Thunder Bay would put an Orillia student on a
+  // Thunder Bay bus on the strength of a data-entry error. DataQuality reports
+  // that case instead.
+  var campusImplied = false;
+  if (!campus) {
+    var implied = impliedCampus_(field_(row, cfg.COL_ENROL_TYPE), cfg);
+    if (implied) { campus = implied; campusImplied = true; }
+  }
+
   // Blank campus gets its own code, distinct from a known non-Thunder-Bay one.
   // 173 of 371 staging rows are blank, and "we do not know" is a different
   // problem from "this student is in Orillia" — one is a data gap to chase,
@@ -308,6 +335,7 @@ function activationDecision_(row, cfg) {
     studentId: studentId,
     badgeId: badge,
     campus: campus,
+    campusImplied: campusImplied,
     paid: paid,
     _row: row._row,
     active: reasons.length === 0,

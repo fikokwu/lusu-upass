@@ -46,6 +46,13 @@
   .ref { color: var(--muted); font-size: 13px; margin: 16px 0 0;
          font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .loading { color: var(--muted); }
+  /* Never dressed up as the real thing: whoever is testing has to be able to
+     tell a preview answer from a published one. */
+  .preview {
+    background: var(--warnbg); color: var(--warn); border: 1px solid var(--warn);
+    border-radius: 8px; padding: 11px 13px; margin: 0 0 18px;
+    font-size: 13.5px; font-weight: 600;
+  }
 </style>
 </head>
 <body>
@@ -69,6 +76,16 @@ function el(tag, text, cls) {
 
 function render(s) {
   var out = document.getElementById('out');
+  if (s && s.previewNotice) {
+    // Drawn before the answer, not after it: somebody testing has to see this
+    // before they read a status they might then act on.
+    var head = document.getElementById('previewbar');
+    if (!head) {
+      head = el('div', s.previewNotice, 'preview');
+      head.id = 'previewbar';
+      out.parentNode.insertBefore(head, out);
+    }
+  }
   while (out.firstChild) out.removeChild(out.firstChild);
 
   if (!s.available || !s.known) {

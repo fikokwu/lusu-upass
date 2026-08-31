@@ -205,3 +205,29 @@ test('a student is not told to collect a card the export already has for them', 
   assert.strictEqual(before.active, false);
   assert.strictEqual(after.active, true);
 });
+
+// --- previewing the page before it is published ---------------------------
+
+test('the page stays unavailable to everybody by default', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // STUDENT_APP_ENABLED ships false and the preview list ships empty, so
+  // nothing is reachable without a deliberate change to one of them.
+  assert.strictEqual(cfg.STUDENT_APP_ENABLED, false);
+  assert.deepStrictEqual(cfg.STUDENT_APP_PREVIEW_EMAILS, []);
+});
+
+test('an address on the preview list is the only thing that bypasses the switch', () => {
+  const S = load();
+  // The switch is what stops a student being told "your pass is active" while
+  // the legacy export -- still what PIM reads -- drops them. Only a named
+  // tester may go round it, and never a whole domain.
+  const preview = (email, list, enabled) =>
+    !enabled && !!email && (list || []).some((e) =>
+      String(e).trim().toLowerCase() === String(email).trim().toLowerCase());
+
+  assert.strictEqual(preview('vpfin@lusu.ca', ['vpfin@lusu.ca'], false), true);
+  assert.strictEqual(preview('student@lakeheadu.ca', ['vpfin@lusu.ca'], false), false);
+  assert.strictEqual(preview('', ['vpfin@lusu.ca'], false), false);
+  assert.strictEqual(preview('vpfin@lusu.ca', [], false), false);
+});

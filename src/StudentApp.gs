@@ -195,14 +195,31 @@ function studentAnswer_(row, cfg) {
  */
 function studentStatus() {
   var cfg = CONFIG_();
+  var email = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
 
-  if (!cfg.STUDENT_APP_ENABLED) {
+  // Testers get the real page while it is still switched off for everybody
+  // else, so it can be exercised against live data without publishing it.
+  // Read BEFORE the enabled check, and it is the only thing that can bypass
+  // that check.
+  var preview = !cfg.STUDENT_APP_ENABLED && email &&
+    (cfg.STUDENT_APP_PREVIEW_EMAILS || []).some(function (e) {
+      return String(e).trim().toLowerCase() === email;
+    });
+
+  if (!cfg.STUDENT_APP_ENABLED && !preview) {
     return { available: false, message: 'The U-Pass status page is not available yet.' };
   }
 
-  var email = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
+  // Never dressed up as the real thing. Whoever is testing has to be able to
+  // tell a preview answer from a published one, or a wrong answer gets
+  // reported as a page bug instead of as the data problem it is.
+  var previewNotice = preview
+    ? 'PREVIEW — this page is not published yet. The legacy script is still what ' +
+      'Transit reads, so what it says here may not match what happens at the farebox.'
+    : '';
   if (!email) {
     return {
+      preview: preview, previewNotice: previewNotice,
       available: true, known: false,
       message: 'Please sign in with your Lakehead account to see your U-Pass status.'
     };
@@ -229,6 +246,7 @@ function studentStatus() {
     // Not a fallback to a typed ID — that is the whole thing this app refuses
     // to do. A student we cannot identify is sent to a human.
     return {
+      preview: preview, previewNotice: previewNotice,
       available: true, known: false,
       message: 'We could not match ' + email + ' to a student record. Contact ' +
         (cfg.SUPPORT_CONTACT || 'the U-Pass office') + ' and they can check it for you.'
@@ -238,6 +256,8 @@ function studentStatus() {
   var answer = studentAnswer_(row, cfg);
   answer.available = true;
   answer.known = true;
+  answer.preview = preview;
+  answer.previewNotice = previewNotice;
   // Six pulls a day, so an update made this morning is not necessarily live at
   // the farebox yet. Saying so prevents a second trip to the office.
   answer.timing = 'Changes reach Thunder Bay Transit at the next scheduled ' +

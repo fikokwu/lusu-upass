@@ -315,6 +315,24 @@ var CONFIG_DEFAULTS_ = {
   // a hand-set value would be overwritten by the next ingest anyway.
   ENROL_MANUAL_VALUES: ['Staff', 'HUM101', 'IAP'],
 
+  // Entitlements that only exist at one campus, so the enrolment type settles
+  // the campus question by itself.
+  //
+  // HUM101 and IAP are Thunder Bay programmes -- being on one IS being at
+  // Thunder Bay. 'Staff' is deliberately absent: staff work at Orillia too, so
+  // it says nothing about where somebody is.
+  //
+  // This FILLS A BLANK, it does not overrule a recorded campus. 954 rows have
+  // no campus at all and those are the ones this rescues. A row that says
+  // HUM101 *and* ORIL is a contradiction, and quietly resolving it in favour
+  // of Thunder Bay would put an Orillia student on a Thunder Bay bus on the
+  // strength of a data-entry error -- so that case is reported for a human
+  // instead. See ENROL_CAMPUS_CONFLICT in DataQuality.gs.
+  ENROL_IMPLIES_CAMPUS: [
+    { enrol: 'HUM101', campus: 'TBAY' },
+    { enrol: 'IAP',    campus: 'TBAY' }
+  ],
+
   // Old spellings and their replacements, applied token by token to every
   // EnrolType cell the ingest visits. The rename happens as a side effect of
   // the ordinary weekly run rather than as a migration script somebody has to
@@ -418,6 +436,16 @@ var CONFIG_DEFAULTS_ = {
   // export drops them is worse than showing nothing, so publishing the page
   // early is made impossible rather than merely discouraged.
   STUDENT_APP_ENABLED: false,
+
+  // Addresses that may open the student page while STUDENT_APP_ENABLED is
+  // false, so it can be tested against real data before it is published.
+  //
+  // This exists so testing does not require flipping the switch for ten
+  // thousand people. The switch is what stops a student being told "your pass
+  // is active" while the legacy export -- still the thing PIM actually reads
+  // -- drops them; being told the wrong thing by an official page is worse
+  // than being shown nothing.
+  STUDENT_APP_PREVIEW_EMAILS: [],
 
   // How a student is matched to their record. NEVER by an ID they type: the
   // master holds names, fee status and card numbers, so a typed ID would let
