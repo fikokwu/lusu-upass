@@ -31,6 +31,21 @@ function include(name) {
 function doGet(e) {
   var page = (e && e.parameter && e.parameter.page) || 'student';
 
+  // The service-area map. Served ALLOWALL so the staff app can frame it: an
+  // Apps Script page refuses framing by default, and without this the tab
+  // renders an empty box with the reason only visible in the console.
+  //
+  // Not gated on STAFF_EMAILS, deliberately. It holds no student data — it is
+  // a boundary polygon and a geocoder — so gating it would buy nothing and
+  // would break the frame, which loads as the viewer rather than as the app.
+  if (page === 'servicearea') {
+    return HtmlService.createTemplateFromFile('ServiceAreaPage')
+      .evaluate()
+      .setTitle('Thunder Bay Transit — Service Area')
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  }
+
   if (page === 'staff') {
     return HtmlService.createTemplateFromFile('StaffPage')
       .evaluate()

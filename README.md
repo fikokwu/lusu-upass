@@ -47,7 +47,8 @@ src/
   OptIn.gs        opt-in / opt-out recorded at the counter
   Rollover.gs     the annual opt-in grace period and its reset
   Triggers.gs     the scheduled pipeline and its installer
-  WebApp.gs       the single doGet; routes to the staff or student page
+  WebApp.gs       the single doGet; routes to the staff, student or map page
+  ServiceAreaPage.html  Transit's service boundary, for opt-out decisions
   StaffApp.gs     staff web app — server side
   StaffPage.html  staff web app — page
   StudentApp.gs   student lookup — server side
@@ -722,6 +723,33 @@ whatever the answer was.
   The server sends compact rows for these — shipping the full description of
   2186 students over `google.script.run` for a list that shows a name and a
   campus would be megabytes.
+
+- **Service area.** Transit's boundary, for deciding an opt-out. A student
+  living outside the service area cannot use the bus, which is one of the
+  grounds for approving one — so the check belongs beside the opt-out control
+  rather than in a browser tab somebody has to go and find.
+
+  Search an address or click the map; the verdict is *inside*, *served by the
+  400m Neebing corridor*, or *outside*. **Copy for the record** produces a line
+  naming the address, the verdict and the coordinates, to paste into the
+  opt-out reason — so the record says what was checked rather than just
+  "outside the service area".
+
+  It arrived as a bundler artifact — base64 fonts, a gzipped Leaflet blob and a
+  runtime minting blob URLs, about a megabyte. That was un-bundled to a 12KB
+  page: same coordinates, same rules, Leaflet from a CDN, LUSU's palette. The
+  boundary is the one thing anybody will need to edit, and inside a build
+  artifact it could not be diffed or corrected.
+
+  **The boundary is traced, not survey-accurate**, and the page says so in a
+  banner rather than a footnote. Near the line, staff confirm with Transit. It
+  is deliberately not wired into any automatic decision.
+
+  Framed rather than inlined, so its tiles and geocoder are not fetched until
+  somebody opens the tab. `doGet` serves it `ALLOWALL` — an Apps Script page
+  refuses framing by default, and without that the tab is an empty box whose
+  reason appears only in the console. It is not gated on `STAFF_EMAILS`: it
+  holds no student data, and gating would break the frame while buying nothing.
 
 - **System.** Is the pipeline being fed, and what did it last send. Both
   failure modes here are silent ones, so both are answered before anything

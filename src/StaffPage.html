@@ -88,6 +88,11 @@
   h2:first-child { margin-top: 0; }
   .muted { color: var(--muted); }
   .explain { color: var(--muted); font-size: 13px; margin: 0 0 14px; max-width: 66ch; }
+  /* The map wants the whole viewport, so this one tab escapes main's padding
+     and max-width rather than being squeezed into a 980px column. */
+  main:has(#view-area:not([hidden])) { max-width: none; padding: 0; }
+  #view-area { display: flex; flex-direction: column; height: calc(100vh - 96px); }
+  #view-area iframe { flex: 1; width: 100%; border: 0; display: block; }
 
   /* --- search: the front door --- */
   .searchbar { display: flex; gap: 8px; margin-bottom: 4px; }
@@ -241,6 +246,7 @@
 <nav role="tablist">
   <button role="tab" id="tab-desk" aria-selected="true">Front desk</button>
   <button role="tab" id="tab-queue" aria-selected="false">Work queues<span class="pill" id="pill-queue">–</span></button>
+  <button role="tab" id="tab-area" aria-selected="false">Service area</button>
   <button role="tab" id="tab-sys" aria-selected="false">System</button>
 </nav>
 
@@ -248,6 +254,7 @@
   <div id="msg"></div>
   <section id="view-desk"></section>
   <section id="view-queue" hidden></section>
+  <section id="view-area" hidden></section>
   <section id="view-sys" hidden></section>
 </main>
 <script>
@@ -927,6 +934,34 @@ function loadWorklist(quiet) {
   }).staffWorklist();
 }
 
+// ===================== SERVICE AREA =======================================
+//
+// Framed rather than inlined: the map pulls tiles and a geocoder over the
+// network and only matters on this one tab, so loading it lazily keeps that
+// out of the front desk's first paint. It is created once and kept, because
+// re-framing on every visit would reset the zoom a staff member just set.
+
+function renderArea() {
+  var v = document.getElementById('view-area');
+  if (v.dataset.loaded) return;
+
+  if (!STATE.webAppUrl) {
+    v.appendChild(el('p',
+      'The service-area map needs this app\'s own URL and it could not be read. ' +
+      'Open it directly by adding ?page=servicearea to the address bar.', 'muted'));
+    v.dataset.loaded = '1';
+    return;
+  }
+
+  var f = document.createElement('iframe');
+  // Same deployment, different route — see doGet in WebApp.gs.
+  f.src = STATE.webAppUrl + '?page=servicearea';
+  f.title = 'Thunder Bay Transit service area';
+  f.setAttribute('loading', 'lazy');
+  v.appendChild(f);
+  v.dataset.loaded = '1';
+}
+
 // ===================== SYSTEM =============================================
 //
 // Is the pipeline being fed, and what did it last send. Both failure modes
@@ -1005,7 +1040,8 @@ function renderExport(v) {
 
 // ===================== SHELL ==============================================
 
-var TABS = [['tab-desk', 'view-desk'], ['tab-queue', 'view-queue'], ['tab-sys', 'view-sys']];
+var TABS = [['tab-desk', 'view-desk'], ['tab-queue', 'view-queue'],
+            ['tab-area', 'view-area'], ['tab-sys', 'view-sys']];
 
 function selectTab(id) {
   TABS.forEach(function (p) {
@@ -1017,6 +1053,7 @@ function selectTab(id) {
   // Both of these answer "is it true NOW", so they are re-read on every visit
   // rather than cached: somebody opening them is asking about this moment.
   if (id === 'tab-queue') { if (STATE.worklist) renderQueues(); else loadWorklist(); }
+  if (id === 'tab-area') renderArea();
   if (id === 'tab-sys') renderSystem();
 }
 
@@ -1039,6 +1076,7 @@ document.addEventListener('keydown', function (e) {
 google.script.run.withSuccessHandler(function (st) {
   document.getElementById('who').textContent = st.email;
   STATE.lastExport = st.lastExport;
+  STATE.webAppUrl = st.webAppUrl || '';
 
   if (!st.masterWriteEnabled) {
     var b = document.getElementById('banner');

@@ -226,8 +226,18 @@ function staffStatus() {
     email: email,
     masterWriteEnabled: MASTER_WRITE_ENABLED,
     masterSheet: cfg.MASTER_SHEET_NAME,
+    // The page frames its own deployment for the service-area map, so it needs
+    // to know where it is. Hardcoding the URL would break on every redeploy
+    // that mints a new one.
+    webAppUrl: '',
     lastExport: null
   };
+  try {
+    out.webAppUrl = ScriptApp.getService().getUrl() || '';
+  } catch (e) {
+    // Only costs the service-area tab, so it must not take the app down with it.
+    out.webAppUrl = '';
+  }
 
   var ss = getSpreadsheet_();
   var hist = ss.getSheetByName('ExportHistory');

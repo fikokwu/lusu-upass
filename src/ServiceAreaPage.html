@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  /* Same LUSU tokens as StaffPage.html — see there for why status colours
+     stay green/amber/red rather than following the brand. */
+  :root {
+    --navy: #103F6C; --cyan: #29ABE2;
+    --bg: #ffffff; --fg: #15202b; --muted: #55677a; --line: #dbe4ed;
+    --panel: #f4f7fa; --panel2: #e6eef6;
+    --ok: #10664a; --okbg: #e6f4ee; --warn: #85560a; --warnbg: #fdf3e0;
+    --bad: #a3241d; --badbg: #fceceb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --navy: #0F3A63; --cyan: #45BBEE;
+      --bg: #0d1620; --fg: #e6edf4; --muted: #90a3b6; --line: #22303e;
+      --panel: #14202c; --panel2: #1c2b39;
+      --ok: #5fcf9b; --okbg: #10261e; --warn: #e3b45f; --warnbg: #2a2213;
+      --bad: #f3908a; --badbg: #331b1a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--fg); display: flex; flex-direction: column;
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .warnbar {
+    background: var(--warnbg); color: var(--warn); border-bottom: 1px solid var(--line);
+    padding: 9px 14px; font-size: 12.5px; flex: none;
+  }
+  .warnbar b { font-weight: 650; }
+  .split { flex: 1; display: flex; min-height: 0; }
+  .side {
+    width: 320px; flex: none; overflow-y: auto; padding: 14px;
+    border-right: 1px solid var(--line); background: var(--panel);
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .map-wrap { flex: 1; position: relative; min-width: 0; }
+  #map { position: absolute; inset: 0; background: var(--panel2); }
+
+  h2 { font-size: 12px; margin: 0 0 6px; text-transform: uppercase;
+       letter-spacing: .06em; color: var(--muted); font-weight: 650; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg); }
+  label { display: block; font-size: 12px; margin-bottom: 5px; color: var(--muted); }
+  input[type=text] {
+    width: 100%; font: inherit; font-size: 14px; padding: 8px 10px;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--fg);
+  }
+  input[type=text]:focus { outline: 2px solid var(--cyan); outline-offset: -1px; }
+  button {
+    font: inherit; font-size: 14px; padding: 8px 13px; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--panel2); color: var(--fg);
+  }
+  button:hover:not(:disabled) { border-color: var(--cyan); }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary { background: var(--navy); border-color: var(--navy); color: #fff; width: 100%; margin-top: 8px; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .muted { color: var(--muted); font-size: 12px; }
+
+  .verdict { border-radius: 8px; padding: 12px; margin-top: 12px;
+             border: 1px solid var(--line); border-left-width: 4px; display: none; }
+  .verdict.show { display: block; }
+  .verdict.in  { background: var(--okbg);   border-left-color: var(--ok); }
+  .verdict.corridor { background: var(--warnbg); border-left-color: var(--warn); }
+  .verdict.out { background: var(--badbg);  border-left-color: var(--bad); }
+  .verdict .says { font-weight: 650; font-size: 14.5px; }
+  .verdict.in .says { color: var(--ok); }
+  .verdict.corridor .says { color: var(--warn); }
+  .verdict.out .says { color: var(--bad); }
+  .verdict .why { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+  .verdict .coords { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                     font-size: 11px; color: var(--muted); margin-top: 6px; }
+
+  .chk { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; margin-bottom: 6px; }
+  .chk input { accent-color: var(--navy); }
+  .legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .swatch { width: 22px; height: 0; border-top: 3px solid var(--navy); flex: none; }
+  .swatch.dash { border-top-style: dashed; border-top-color: var(--warn); }
+  .leaflet-popup-content { font: inherit; font-size: 13px; }
+</style>
+</head>
+<body>
+
+<div class="warnbar">
+  <b>Reference only.</b> This boundary is traced from the City's published
+  service-area map and is <b>not survey-accurate</b>. Near the line, confirm
+  against Thunder Bay Transit before approving or refusing an opt-out.
+</div>
+
+<div class="split">
+  <aside class="side">
+    <div class="card">
+      <h2>Check an address</h2>
+      <label for="q">Address in Thunder Bay</label>
+      <input type="text" id="q" placeholder="e.g. 955 Oliver Rd" autocomplete="off">
+      <button class="primary" id="go">Check address</button>
+      <p class="muted" style="margin:8px 0 0">Or click anywhere on the map.</p>
+
+      <div class="verdict" id="verdict">
+        <div class="says" id="says"></div>
+        <div class="why" id="why"></div>
+        <div class="coords" id="coords"></div>
+        <div class="row">
+          <button id="copy">Copy for the record</button>
+          <a id="gmaps" href="#" target="_blank" rel="noopener"><button type="button">Google Maps</button></a>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Layers</h2>
+      <label class="chk"><input type="checkbox" id="lb" checked> Urban service boundary</label>
+      <label class="chk"><input type="checkbox" id="lc" checked> 400m Neebing corridor</label>
+      <div class="legend"><span class="swatch"></span>Urban service area</div>
+      <div class="legend"><span class="swatch dash"></span>Neebing corridor (outside boundary)</div>
+    </div>
+
+    <div class="card">
+      <h2>What this decides</h2>
+      <p class="muted" style="margin:0">
+        A student living outside the service area cannot use the bus, which is
+        one of the grounds for an approved opt-out. Being inside it is not on
+        its own a reason to refuse one — check the current opt-out policy.
+      </p>
+    </div>
+  </aside>
+
+  <div class="map-wrap"><div id="map"></div></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// Boundary and corridor rings, carried over unchanged from the traced source
+// map. They are the one thing in this page anybody will need to edit, so they
+// sit at the top as plain data rather than inside a build artifact.
+var BOUNDARY = [
+  [48.478, -89.242], [48.470, -89.205], [48.452, -89.198], [48.428, -89.203],
+  [48.400, -89.225], [48.380, -89.240], [48.360, -89.255], [48.345, -89.270],
+  [48.345, -89.300], [48.375, -89.320], [48.410, -89.310], [48.440, -89.280],
+  [48.460, -89.260]
+];
+var CORRIDORS = [
+  [[48.345,-89.300],[48.330,-89.318],[48.322,-89.332],[48.312,-89.322],[48.320,-89.305],[48.334,-89.292]],
+  [[48.312,-89.322],[48.298,-89.345],[48.288,-89.362],[48.278,-89.352],[48.290,-89.330],[48.302,-89.312]],
+  [[48.478,-89.242],[48.495,-89.238],[48.500,-89.220],[48.486,-89.216],[48.472,-89.228]]
+];
+
+/** Ray casting. Pure, and the whole of the decision this page makes. */
+function inRing(lat, lng, ring) {
+  var inside = false;
+  for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    var yi = ring[i][0], xi = ring[i][1], yj = ring[j][0], xj = ring[j][1];
+    if (((yi > lat) !== (yj > lat)) && (lng < (xj - xi) * (lat - yi) / (yj - yi) + xi)) inside = !inside;
+  }
+  return inside;
+}
+function classify(lat, lng) {
+  if (inRing(lat, lng, BOUNDARY)) return 'in';
+  for (var i = 0; i < CORRIDORS.length; i++) if (inRing(lat, lng, CORRIDORS[i])) return 'corridor';
+  return 'out';
+}
+
+var VERDICTS = {
+  in: { says: 'Inside the urban service area',
+        why: 'Transit serves this address, so distance from the service area is not a ground for opting out.' },
+  corridor: { says: 'Served — 400m Neebing corridor',
+        why: 'Outside the urban boundary but within the Neebing route corridor, so it IS served. Treat as inside.' },
+  out: { says: 'Outside the service area',
+        why: 'Neither the urban boundary nor the Neebing corridor covers this address. Transit does not serve it.' }
+};
+
+var map = L.map('map').fitBounds(BOUNDARY, { padding: [24, 24] });
+L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+  attribution: '&copy; OpenStreetMap contributors &copy; CARTO', maxZoom: 19, subdomains: 'abcd'
+}).addTo(map);
+
+var NAVY = '#103F6C', AMBER = '#85560a';
+var boundary = L.polygon(BOUNDARY, { color: NAVY, weight: 2.5, fillColor: NAVY, fillOpacity: 0.07 }).addTo(map);
+var corridors = L.layerGroup(CORRIDORS.map(function (c) {
+  return L.polygon(c, { color: AMBER, weight: 2, dashArray: '6,5', fillColor: AMBER, fillOpacity: 0.09 });
+})).addTo(map);
+
+document.getElementById('lb').onchange = function (e) {
+  if (e.target.checked) map.addLayer(boundary); else map.removeLayer(boundary);
+};
+document.getElementById('lc').onchange = function (e) {
+  if (e.target.checked) map.addLayer(corridors); else map.removeLayer(corridors);
+};
+
+var marker = null, lastLine = '';
+function show(lat, lng, label) {
+  var k = classify(lat, lng), v = VERDICTS[k];
+  if (marker) map.removeLayer(marker);
+  marker = L.marker([lat, lng]).addTo(map).bindPopup(v.says).openPopup();
+
+  var box = document.getElementById('verdict');
+  box.className = 'verdict show ' + k;
+  document.getElementById('says').textContent = v.says;
+  document.getElementById('why').textContent = v.why;
+  document.getElementById('coords').textContent =
+    (label ? label + ' · ' : '') + lat.toFixed(5) + ', ' + lng.toFixed(5);
+  document.getElementById('gmaps').href =
+    'https://www.google.com/maps/search/?api=1&query=' + lat + ',' + lng;
+
+  // Wording a staff member can paste straight into the opt-out reason, so the
+  // record says which address was checked and what the map said — not just
+  // "outside the service area" with nothing behind it.
+  lastLine = 'Service area check: ' + v.says + '. ' +
+    (label ? label + '. ' : '') + lat.toFixed(5) + ', ' + lng.toFixed(5) +
+    ' (traced boundary, reference only).';
+  map.panTo([lat, lng]);
+}
+
+document.getElementById('copy').onclick = function () {
+  var b = this;
+  navigator.clipboard.writeText(lastLine).then(function () {
+    b.textContent = 'Copied';
+    setTimeout(function () { b.textContent = 'Copy for the record'; }, 1600);
+  }, function () { b.textContent = 'Could not copy'; });
+};
+
+map.on('click', function (e) { show(e.latlng.lat, e.latlng.lng, null); });
+
+function search() {
+  var q = document.getElementById('q').value.trim();
+  if (!q) return;
+  var btn = document.getElementById('go');
+  btn.disabled = true; btn.textContent = 'Searching…';
+  var full = /thunder bay/i.test(q) ? q : q + ', Thunder Bay, Ontario';
+  fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1' +
+        '&viewbox=-89.55,48.52,-89.05,48.20&bounded=1&q=' + encodeURIComponent(full))
+    .then(function (r) { return r.json(); })
+    .then(function (hits) {
+      btn.disabled = false; btn.textContent = 'Check address';
+      if (!hits || !hits.length) {
+        var box = document.getElementById('verdict');
+        box.className = 'verdict show out';
+        document.getElementById('says').textContent = 'Address not found';
+        document.getElementById('why').textContent =
+          'Try a more specific address, or click the location directly on the map.';
+        document.getElementById('coords').textContent = '';
+        lastLine = '';
+        return;
+      }
+      var lat = parseFloat(hits[0].lat), lng = parseFloat(hits[0].lon);
+      map.setView([lat, lng], 15);
+      show(lat, lng, hits[0].display_name.split(',').slice(0, 3).join(',').trim());
+    })
+    .catch(function () { btn.disabled = false; btn.textContent = 'Check address'; });
+}
+document.getElementById('go').onclick = search;
+document.getElementById('q').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') search();
+});
+</script>
+</body>
+</html>
