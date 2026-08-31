@@ -791,6 +791,31 @@ function advanceAbsenceStreaks_(previous, absentIds, now, judgedAgainst) {
   return rows;
 }
 
+/**
+ * Students added at the counter recently enough to be excused from absence
+ * ageing. Pure.
+ *
+ * A hand-added student is absent from the registrar file by definition — that
+ * is why somebody had to add them — so without this they accrue a streak from
+ * their first ingest and are marked NOT_CURRENT_STUDENT after
+ * STALE_ROW_INGESTS runs. The student who just paid at the desk would be the
+ * first one taken off the bus, and the feature would quietly eat its own
+ * output.
+ *
+ * A row with no usable date is NOT excused: a ledger entry nobody can date
+ * cannot vouch for how recent it is.
+ */
+function recentlyAddedIds_(additions, now, graceDays) {
+  var cutoff = toTime_(now) - (graceDays || 45) * 24 * 60 * 60 * 1000;
+  var out = {};
+  (additions || []).forEach(function (a) {
+    if (!a.studentId) return;
+    var t = toTime_(a.addedAt);
+    if (t && t >= cutoff) out[a.studentId] = true;
+  });
+  return out;
+}
+
 /** Students whose absence streak has reached the threshold. */
 function notCurrentIdsFrom_(streakRows, threshold) {
   var out = {};

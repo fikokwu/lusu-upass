@@ -972,6 +972,8 @@ function runIngest(options) {
           ? '\n  riding but absent from ' + absence.judgedAgainst + ': ' + absence.absent +
             ' of ' + absence.exportable + ' currently riding' +
             (absence.pct == null ? '' : ' (' + absence.pct + '%)') +
+            (absence.excused ? '; ' + absence.excused +
+              ' excused as recently added at the counter' : '') +
             '; ' + absence.notCurrent + ' now past ' + cfg.STALE_ROW_INGESTS +
             ' consecutive ingests and marked NOT_CURRENT_STUDENT'
           : '') +
@@ -1057,6 +1059,16 @@ function advanceAbsenceStreaksFromCurrent_(cfg, now) {
   // pure noise -- 5585 rows against the 914 that actually matter.
   var absent = findAbsentFromSource_(sent, byId, cfg);
 
+  // And never the students the counter added because the registrar had not
+  // sent them yet. They are absent for exactly the reason they were added.
+  var excused = recentlyAddedIds_(readManualAdditions_(), now, cfg.MANUAL_ADD_GRACE_DAYS);
+  var excusedCount = 0;
+  absent = absent.filter(function (a) {
+    if (!excused[a.studentId]) return true;
+    excusedCount++;
+    return false;
+  });
+
   // And refuse outright when too many are missing at once: that is a partial
   // file, not a graduating class. Throws; runIngest reports and alerts.
   var rate = assertAbsenceRateAcceptable_(absent.length, exportable, cfg);
@@ -1072,6 +1084,7 @@ function advanceAbsenceStreaksFromCurrent_(cfg, now) {
   return {
     judgedAgainst: judgedAgainst,
     absent: rows.length,
+    excused: excusedCount,
     exportable: exportable,
     pct: rate.checked ? Number(rate.pct.toFixed(1)) : null,
     notCurrent: Object.keys(notCurrentIdsFrom_(rows, cfg.STALE_ROW_INGESTS)).length

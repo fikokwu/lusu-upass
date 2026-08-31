@@ -212,6 +212,19 @@ var CONFIG_DEFAULTS_ = {
   // handful of absences is a large percentage and would block for nothing.
   MIN_ABSENCE_SAMPLE: 50,
 
+  // How long a student added at the counter is exempt from absence ageing.
+  //
+  // Without this the feature eats itself. A hand-added student is by
+  // definition absent from the registrar file -- that is why they were added
+  // by hand -- so they would accrue a streak from their very first ingest and
+  // be marked NOT_CURRENT_STUDENT after STALE_ROW_INGESTS runs. The student
+  // who just paid at the desk would be the first one taken off the bus.
+  //
+  // 45 days spans a registration lag and a term's worth of weekly files. Past
+  // it they are treated like anybody else: if the registrar still does not
+  // send them, they probably are not enrolled.
+  MANUAL_ADD_GRACE_DAYS: 45,
+
   // How many of the most recent weekly tabs count as "current" when deciding
   // whether the registrar still sends a student. Judged against the LAST tabs
   // in workbook order, not against every tab ever: a workbook holding a year of

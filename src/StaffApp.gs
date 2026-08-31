@@ -230,6 +230,9 @@ function staffStatus() {
     // to know where it is. Hardcoding the URL would break on every redeploy
     // that mints a new one.
     webAppUrl: '',
+    // For the add-student form's campus list, so the page and the validator
+    // can never disagree about what a real campus is.
+    campuses: cfg.KNOWN_CAMPUSES || [],
     lastExport: null
   };
   try {
@@ -467,4 +470,152 @@ function staffBadgeHistory(studentId) {
       };
     })
   };
+}
+
+
+// --- Adding a student the registrar has not sent yet ----------------------
+
+/**
+ * Students added at the counter, before the registrar's file caught up.
+ *
+ * Its own tab rather than a column on the master, for two reasons. The master
+ * is a mirror of Colleague and a row's provenance is not something Colleague
+ * has an opinion about; and this list has to be readable by the absence check,
+ * which runs nowhere near the staff app.
+ */
+var MANUAL_ADDITIONS = 'ManualAdditions';
+var MANUAL_ADDITION_HEADERS =
+  ['AddedAt', 'StudentID', 'FirstName', 'LastName', 'Campus', 'User', 'Note'];
+
+/**
+ * Check a new student before anything is written. Pure.
+ *
+ * The dangerous input is the student number. A typo creates a person who does
+ * not exist, rides on whatever is paid for them, and never matches a registrar
+ * row -- so it is checked against the master first, normalised, so a padded
+ * '0002348' cannot become a second copy of '2348'.
+ */
+function validateNewStudent_(fields, rows, cfg) {
+  var f = fields || {};
+  var id = normalizeStudentId_(f.studentId);
+  if (!id) {
+    throw new Error('A student number is required, and it must contain digits.');
+  }
+
+  var first = String(f.firstName == null ? '' : f.firstName).trim();
+  var last = String(f.lastName == null ? '' : f.lastName).trim();
+  if (!first || !last) {
+    throw new Error('First and last name are both required. A row with no name ' +
+      'cannot be matched to a person by anybody looking at it later.');
+  }
+
+  var campus = String(f.campus == null ? '' : f.campus).trim().toUpperCase();
+  if ((cfg.KNOWN_CAMPUSES || []).indexOf(campus) === -1) {
+    throw new Error('Campus must be one of ' + (cfg.KNOWN_CAMPUSES || []).join(', ') +
+      '. Leaving it blank would make the student CAMPUS_BLANK and keep them off ' +
+      'the bus whatever they pay.');
+  }
+
+  var clash = null;
+  (rows || []).forEach(function (r) {
+    if (!clash && normalizeStudentId_(field_(r, cfg.COL_STUDENT_ID)) === id) clash = r;
+  });
+  if (clash) {
+    throw new Error('Student ' + id + ' is already in the master list (row ' +
+      clash._row + ', ' + String(field_(clash, cfg.COL_FIRST_NAME) || '') + ' ' +
+      String(field_(clash, cfg.COL_LAST_NAME) || '').trim() + '). Search for them ' +
+      'instead of adding a second row — two rows for one student and the export ' +
+      'uses whichever sits higher.');
+  }
+
+  return {
+    studentId: id, firstName: first, lastName: last, campus: campus,
+    status: String(f.status == null ? '' : f.status).trim().toUpperCase(),
+    level: String(f.level == null ? '' : f.level).trim().toUpperCase(),
+    note: String(f.note == null ? '' : f.note).trim()
+  };
+}
+
+/**
+ * Add a student the registrar has not sent yet.
+ *
+ * A student registers, pays at the counter, and is not in the weekly file for
+ * another week. Without this they cannot be given a card and cannot ride, and
+ * the counter's only recourse is to edit the master by hand — which is the
+ * thing this whole app exists to stop.
+ *
+ * The row is created bare: name, campus, and an enrolment type derived from
+ * having no levy. The fee and the card go on through the ordinary controls, so
+ * a hand-added student is recorded exactly like anybody else from there on.
+ *
+ * When the registrar's file does catch up, computeIngestPlan_ upserts on the
+ * normalised student ID and UPDATES this row rather than adding a second one —
+ * which is why the ID is validated so hard above.
+ */
+function staffAddStudent(fields) {
+  var email = currentStaff_();
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+
+  return withLock_(function () {
+    var master = getMasterSheet_();
+    var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_FIRST_NAME,
+      cfg.COL_LAST_NAME, cfg.COL_CAMPUS]);
+    var plan = validateNewStudent_(fields, read.rows, cfg);
+
+    // THE INTERLOCK. Everything above this line is a read.
+    assertWritable_(cfg.MASTER_SHEET_NAME);
+
+    var now = new Date();
+    var width = master.getLastColumn();
+    var row = new Array(width).fill('');
+
+    function put(col, value) {
+      var idx = read.map[normalize_(col)];
+      if (idx) row[idx - 1] = value;
+    }
+    put(cfg.COL_STUDENT_ID, plan.studentId);
+    put(cfg.COL_FIRST_NAME, plan.firstName);
+    put(cfg.COL_LAST_NAME, plan.lastName);
+    put(cfg.COL_CAMPUS, plan.campus);
+    if (plan.status) put(cfg.COL_STATUS, plan.status);
+    if (plan.level) put(cfg.COL_LEVEL, plan.level);
+    // No levy, so the derived value is the not-enrolled one. Set here rather
+    // than left blank so the row reads the same as every other row from the
+    // moment it exists, instead of waiting for the next ingest to fill it in.
+    put(cfg.COL_ENROL_TYPE, deriveEnrolType_('', '', cfg) || '');
+
+    // The ledger lands FIRST. It is what exempts this student from absence
+    // ageing, and a master row created without it would be marked
+    // NOT_CURRENT_STUDENT within three ingests.
+    appendRows_(MANUAL_ADDITIONS, MANUAL_ADDITION_HEADERS, [{
+      AddedAt: now, StudentID: plan.studentId, FirstName: plan.firstName,
+      LastName: plan.lastName, Campus: plan.campus, User: email, Note: plan.note
+    }]);
+    SpreadsheetApp.flush();
+
+    var at = master.getLastRow() + 1;
+    master.getRange(at, 1, 1, width).setValues([row]);
+
+    appendRows_('AuditLog', ['Timestamp', 'User', 'Action', 'StudentID', 'Detail'], [{
+      Timestamp: now, User: email, Action: 'ADD_STUDENT', StudentID: plan.studentId,
+      Detail: 'row ' + at + ': ' + plan.firstName + ' ' + plan.lastName + ', ' +
+        plan.campus + ', added at the counter before the registrar sent them' +
+        (plan.note ? '. ' + plan.note : '')
+    }]);
+
+    return { studentId: plan.studentId, row: at, campus: plan.campus };
+  });
+}
+
+/** Counter-added students, as stored. Returns [] before the first one. */
+function readManualAdditions_() {
+  var ss = getSpreadsheet_();
+  var sheet = ss.getSheetByName(MANUAL_ADDITIONS);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return readObjects_(sheet, MANUAL_ADDITION_HEADERS).rows.map(function (r) {
+    return {
+      addedAt: field_(r, 'AddedAt'),
+      studentId: normalizeStudentId_(field_(r, 'StudentID'))
+    };
+  });
 }

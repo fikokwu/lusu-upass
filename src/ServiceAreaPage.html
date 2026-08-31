@@ -42,6 +42,13 @@
   }
   .map-wrap { flex: 1; position: relative; min-width: 0; }
   #map { position: absolute; inset: 0; background: var(--panel2); }
+  /* Muted in CSS so the basemap can be any no-key provider. */
+  .leaflet-tile-pane { filter: grayscale(0.6) contrast(1.04) brightness(1.03); }
+  .tilenote {
+    display: none; position: absolute; left: 12px; right: 12px; top: 12px; z-index: 500;
+    background: var(--warnbg); color: var(--warn); border: 1px solid var(--line);
+    border-radius: 8px; padding: 9px 12px; font-size: 12.5px;
+  }
 
   h2 { font-size: 12px; margin: 0 0 6px; text-transform: uppercase;
        letter-spacing: .06em; color: var(--muted); font-weight: 650; }
@@ -131,7 +138,13 @@
     </div>
   </aside>
 
-  <div class="map-wrap"><div id="map"></div></div>
+  <div class="map-wrap">
+    <div id="map"></div>
+    <div id="tilenote" class="tilenote">
+      Map tiles are not loading — the network may be blocking them. The
+      boundary and the address check still work; the background will be blank.
+    </div>
+  </div>
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -179,9 +192,27 @@ var VERDICTS = {
 };
 
 var map = L.map('map').fitBounds(BOUNDARY, { padding: [24, 24] });
-L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-  attribution: '&copy; OpenStreetMap contributors &copy; CARTO', maxZoom: 19, subdomains: 'abcd'
+
+// OpenStreetMap's own tiles, muted by CSS rather than by using a pre-styled
+// basemap. CARTO's light_all was the obvious choice for the look and now
+// answers with an API-KEY-REQUIRED watermark; anything else that needs a key
+// puts a credential and a billing relationship between the counter and a
+// boundary check, which is a poor trade for a muted grey.
+var tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  maxZoom: 19
 }).addTo(map);
+
+// Tiles come from outside Google's network, so a blocked host or a provider
+// changing its terms leaves a blank grid with the reason only in the console.
+// Say it on the map instead — the boundary and click-to-check still work
+// without a basemap, and staff need to know that is what they are looking at.
+var tileErrors = 0;
+tiles.on('tileerror', function () {
+  if (++tileErrors < 4) return;
+  var note = document.getElementById('tilenote');
+  if (note) note.style.display = 'block';
+});
 
 var NAVY = '#103F6C', AMBER = '#85560a';
 var boundary = L.polygon(BOUNDARY, { color: NAVY, weight: 2.5, fillColor: NAVY, fillOpacity: 0.07 }).addTo(map);

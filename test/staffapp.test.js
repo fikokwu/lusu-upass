@@ -17,7 +17,8 @@ const FILES = [
 const EXPOSE = [
   'assertStaff_', 'staffSearchRows_', 'describeStudent_', 'validateBadgeAssignment_',
   'applyBadgeFeedOverlay_', 'INACTIVE_REASONS', 'reasonText_', 'REASON_TEXT_',
-  'mergeBadgeSources_', 'codeLabel_', 'readObjects_', 'CONFIG_', 'field_'
+  'mergeBadgeSources_', 'codeLabel_', 'validateNewStudent_',
+  'readObjects_', 'CONFIG_', 'field_'
 ];
 const load = () => loadScope(FILES, EXPOSE);
 
@@ -481,4 +482,82 @@ test('the code is matched however it is cased or spaced', () => {
   const cfg = S.CONFIG_();
   assert.strictEqual(S.codeLabel_(' f ', cfg.STUDENT_STATUSES), 'Full-time');
   assert.strictEqual(S.codeLabel_('ug', cfg.STUDENT_LEVELS), 'Undergraduate');
+});
+
+// --- adding a student the registrar has not sent yet ----------------------
+
+const newFields = (over = {}) => Object.assign({
+  studentId: '9001', firstName: 'Ada', lastName: 'Lovelace', campus: 'TBAY'
+}, over);
+
+test('a new student is created with a name and a campus', () => {
+  const S = load();
+  const plan = S.validateNewStudent_(newFields(), rows(S, [r('500')]), S.CONFIG_());
+  assert.strictEqual(plan.studentId, '9001');
+  assert.strictEqual(plan.campus, 'TBAY');
+});
+
+test('a padded ID cannot become a second copy of an existing student', () => {
+  const S = load();
+  // '0000500' and '500' are one person. Two rows for one student means the
+  // export uses whichever sits higher, and the other one silently loses.
+  assert.throws(
+    () => S.validateNewStudent_(newFields({ studentId: '0000500' }),
+      rows(S, [r('500')]), S.CONFIG_()),
+    /already in the master list/);
+});
+
+test('a student number with no digits is refused', () => {
+  const S = load();
+  assert.throws(
+    () => S.validateNewStudent_(newFields({ studentId: 'unknown' }), [], S.CONFIG_()),
+    /must contain digits/);
+});
+
+test('a nameless row is refused', () => {
+  const S = load();
+  // Nobody looking at the master later can match a nameless row to a person.
+  assert.throws(
+    () => S.validateNewStudent_(newFields({ lastName: '  ' }), [], S.CONFIG_()),
+    /First and last name/);
+});
+
+test('the campus must be a real one, not blank', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // Blank campus makes the student CAMPUS_BLANK, which keeps them off the bus
+  // whatever they pay -- so it is refused at the point of entry rather than
+  // showing up later as an unexplained inactive student.
+  assert.throws(() => S.validateNewStudent_(newFields({ campus: '' }), [], cfg),
+    /Campus must be one of/);
+  assert.throws(() => S.validateNewStudent_(newFields({ campus: 'NOWHERE' }), [], cfg),
+    /Campus must be one of/);
+  assert.strictEqual(
+    S.validateNewStudent_(newFields({ campus: 'tbay' }), [], cfg).campus, 'TBAY');
+});
+
+test('a counter-added student is excused from absence ageing for the grace period', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['recentlyAddedIds_']));
+  const cfg = S.CONFIG_();
+  const now = new Date('2026-10-01T00:00:00Z');
+  // The trap this exists for: a hand-added student is absent from the
+  // registrar file BY DEFINITION -- that is why somebody added them -- so they
+  // would accrue a streak from their first ingest and be marked
+  // NOT_CURRENT_STUDENT after three runs. The student who just paid at the
+  // desk would be the first one taken off the bus.
+  const excused = S.recentlyAddedIds_([
+    { studentId: '9001', addedAt: new Date('2026-09-20T00:00:00Z') },
+    { studentId: '9002', addedAt: new Date('2026-06-01T00:00:00Z') }
+  ], now, cfg.MANUAL_ADD_GRACE_DAYS);
+
+  assert.strictEqual(excused['9001'], true, 'added 11 days ago');
+  assert.strictEqual(excused['9002'], undefined, 'added four months ago — fair game');
+});
+
+test('an undated addition is not excused', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['recentlyAddedIds_']));
+  // A ledger entry nobody can date cannot vouch for how recent it is.
+  const excused = S.recentlyAddedIds_([{ studentId: '9001', addedAt: '' }],
+    new Date('2026-10-01T00:00:00Z'), 45);
+  assert.deepStrictEqual(Object.keys(excused), []);
 });

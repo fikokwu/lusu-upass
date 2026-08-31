@@ -342,7 +342,10 @@ function doSearch() {
   google.script.run.withSuccessHandler(function (r) {
     clear(box);
     if (!r.matches.length) {
+      // A search that finds nothing is exactly the moment somebody needs to
+      // add a student, so the form appears here rather than behind a menu.
       box.appendChild(el('p', 'No student matched "' + term + '".', 'muted'));
+      box.appendChild(addStudentPanel(term));
       return;
     }
     if (r.matches.length === 1) {
@@ -372,6 +375,73 @@ function doSearch() {
       box.appendChild(row);
     });
   }).withFailureHandler(function (e) { clear(box); showError(e); }).staffLookup(term);
+}
+
+/**
+ * Add a student the registrar has not sent yet.
+ *
+ * The gap this fills: a student registers, pays, and does not appear in the
+ * weekly file for another week. Without this the counter's only recourse is to
+ * edit the master by hand, which is the thing this app exists to stop.
+ */
+function addStudentPanel(term) {
+  var p = el('div', null, 'act focus');
+  p.appendChild(el('h3', 'Add this student'));
+
+  var why = el('div', null, 'why');
+  why.appendChild(el('b', 'Only if the Registrar has not sent them yet. '));
+  why.appendChild(document.createTextNode(
+    'This creates their row so you can take a fee and issue a card today. ' +
+    'When the registrar file catches up it updates this row rather than ' +
+    'adding a second one — which is why the student number has to be right.'));
+  p.appendChild(why);
+
+  // A digits-only search term is almost always the number they just typed.
+  var id = input('Student number', '150px');
+  if (/^\s*\d[\d\s-]*$/.test(term)) id.value = term.trim();
+  var first = input('First name', '150px');
+  var last = input('Last name', '150px');
+  if (!/\d/.test(term)) {
+    var parts = term.trim().split(/\s+/);
+    first.value = parts[0] || '';
+    last.value = parts.slice(1).join(' ');
+  }
+
+  var campus = document.createElement('select');
+  [''].concat(STATE.campuses || []).forEach(function (c) {
+    var o = document.createElement('option');
+    o.value = c; o.textContent = c || 'Campus…';
+    campus.appendChild(o);
+  });
+
+  var r1 = el('div', null, 'row2');
+  [id, first, last, campus].forEach(function (n) { r1.appendChild(n); });
+  p.appendChild(r1);
+
+  var note = input('Note (optional) — e.g. registered today', '280px');
+  var go = el('button', 'Add student', 'go primary');
+  go.onclick = function () {
+    clearMsg();
+    go.disabled = true; go.textContent = 'Adding…';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        showOk('Student ' + res.studentId + ' added at ' + res.campus +
+          '. Now take their fee — Step 1 below.');
+        document.getElementById('q').value = res.studentId;
+        doSearch();
+      })
+      .withFailureHandler(function (e) {
+        go.disabled = false; go.textContent = 'Add student'; showError(e);
+      })
+      .staffAddStudent({
+        studentId: id.value, firstName: first.value, lastName: last.value,
+        campus: campus.value, note: note.value
+      });
+  };
+  var r2 = el('div', null, 'row2');
+  r2.appendChild(note); r2.appendChild(go);
+  p.appendChild(r2);
+  return p;
 }
 
 function rememberStudent(s) {
@@ -1077,6 +1147,7 @@ google.script.run.withSuccessHandler(function (st) {
   document.getElementById('who').textContent = st.email;
   STATE.lastExport = st.lastExport;
   STATE.webAppUrl = st.webAppUrl || '';
+  STATE.campuses = st.campuses || [];
 
   if (!st.masterWriteEnabled) {
     var b = document.getElementById('banner');

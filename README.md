@@ -724,6 +724,33 @@ whatever the answer was.
   2186 students over `google.script.run` for a list that shows a name and a
   campus would be megabytes.
 
+- **Adding a student.** A student registers, pays, and does not appear in the
+  weekly registrar file for another week. Without a way to add them the
+  counter's only recourse is to edit the master by hand — the thing this app
+  exists to stop. `staffAddStudent()` creates the row so a fee and a card can
+  go on the same day, and the form appears where a search comes up empty,
+  which is exactly when somebody needs it.
+
+  The student number is validated hard, because a typo creates a person who
+  does not exist and rides on whatever is paid for them. It is checked against
+  the master **normalised**, so a padded `0002348` cannot become a second copy
+  of `2348`. Campus is required and must be a known one: blank would make them
+  `CAMPUS_BLANK` and keep them off the bus whatever they pay, showing up later
+  as an unexplained inactive student.
+
+  When the registrar's file catches up, `computeIngestPlan_()` upserts on the
+  normalised ID and **updates this row** rather than adding a second one.
+
+  **The trap, and the fix.** A hand-added student is absent from the registrar
+  file *by definition* — that is why somebody added them — so they would accrue
+  an absence streak from their first ingest and be marked
+  `NOT_CURRENT_STUDENT` after `STALE_ROW_INGESTS` runs. The student who just
+  paid at the desk would be the first one taken off the bus, and the feature
+  would quietly eat its own output. `recentlyAddedIds_()` excuses them for
+  `MANUAL_ADD_GRACE_DAYS` (45), which spans a registration lag and a term of
+  weekly files; past that they are treated like anybody else. An undated ledger
+  row is **not** excused — it cannot vouch for how recent it is.
+
 - **Service area.** Transit's boundary, for deciding an opt-out. A student
   living outside the service area cannot use the bus, which is one of the
   grounds for approving one — so the check belongs beside the opt-out control
@@ -747,6 +774,14 @@ whatever the answer was.
   a footnote — for an address near the line, staff read the City's map
   directly. It is deliberately not wired into any automatic decision: an
   opt-out turned on a hand-traced line is wrong in a way nobody would catch.
+
+  Tiles come from OpenStreetMap and are muted in CSS, rather than from a
+  pre-styled basemap. CARTO's `light_all` was the obvious choice for the look
+  and now answers with an API-KEY-REQUIRED watermark; anything else that needs
+  a key puts a credential and a billing relationship between the counter and a
+  boundary check. When tiles fail to load the map says so — the boundary and
+  the address check still work without a basemap, and staff need to know that
+  is what they are looking at rather than an empty grid.
 
   Framed rather than inlined, so its tiles and geocoder are not fetched until
   somebody opens the tab. `doGet` serves it `ALLOWALL` — an Apps Script page
