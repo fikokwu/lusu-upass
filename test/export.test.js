@@ -246,3 +246,56 @@ test('ExportHistory records what was sent and why', () => {
     assert.ok(S.EXPORT_HISTORY_HEADERS.includes(h), `${h} must be recorded`);
   }
 });
+
+// --- diffing against the live legacy export -------------------------------
+
+test('a difference is explained by reason, counted per student', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['classifyLegacyDiff_']));
+  const cfg = S.CONFIG_();
+  // "370 tokens differ" is not a fact anybody can act on. Every legacy token
+  // belongs to a student who has an activation decision, so the useful output
+  // is which rule excluded them.
+  const byBadge = {
+    '11111': { studentId: '1', reasons: 'OPTED_OUT' },
+    '22222': { studentId: '2', reasons: 'NO_QUALIFYING_FEE' },
+    '33333': { studentId: '3', reasons: 'OPTED_OUT' }
+  };
+  const legacy = ['292211111', '292222222', '292233333',
+                  '194311111', '194322222', '194333333'];
+  const r = S.classifyLegacyDiff_([], legacy, byBadge, cfg);
+
+  assert.strictEqual(r.legacyOnly.length, 6, 'six tokens');
+  // Three students, not six: each appears under both facility codes and
+  // counting tokens would double every figure in the report.
+  assert.deepStrictEqual(r.byReason, { OPTED_OUT: 2, NO_QUALIFYING_FEE: 1 });
+});
+
+test('a legacy token we cannot place is named, not silently dropped', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['classifyLegacyDiff_']));
+  // A card the legacy file sends that is in no master row at all is the most
+  // alarming case, so it gets its own bucket rather than vanishing.
+  const r = S.classifyLegacyDiff_([], ['292299999'], {}, S.CONFIG_());
+  assert.deepStrictEqual(r.byReason, { NOT_IN_OUR_MASTER: 1 });
+  assert.strictEqual(r.legacyOnly[0].badgeId, '99999');
+});
+
+test('students WE would send that legacy does not are reported separately', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['classifyLegacyDiff_']));
+  const cfg = S.CONFIG_();
+  // This is the direction that puts somebody on a bus who is not on one now,
+  // so it is never mixed in with the exclusions.
+  const r = S.classifyLegacyDiff_(['292244444', '194344444'], [],
+    { '44444': { studentId: '9', reasons: '' } }, cfg);
+  assert.strictEqual(r.oursOnly.length, 2);
+  assert.strictEqual(r.legacyOnly.length, 0);
+  assert.strictEqual(r.oursOnly[0].studentId, '9');
+});
+
+test('an identical pair produces no differences at all', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['classifyLegacyDiff_']));
+  const both = ['292211111', '194311111'];
+  const r = S.classifyLegacyDiff_(both, both, {}, S.CONFIG_());
+  assert.strictEqual(r.legacyOnly.length, 0);
+  assert.strictEqual(r.oursOnly.length, 0);
+  assert.deepStrictEqual(r.byReason, {});
+});

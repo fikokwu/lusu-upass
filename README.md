@@ -657,6 +657,63 @@ Three things stand between a bad run and Transit:
   students, different order" is distinguishable from "we are about to deactivate
   eighty people".
 
+## The legacy export has no eligibility rule
+
+The legacy exporter, in full:
+
+```js
+const values = sheet.getRange(2, 12, lastRow - 1, 1).getValues();  // column L
+CONFIG.FACILITY_CODES.forEach(fc => {
+  values.forEach(row => {
+    const rfid = String(row[0]).trim();
+    if (rfid) lines.push(fc + rfid);       // <- the entire test
+  });
+});
+```
+
+`if (rfid)`. **Every non-empty `UPASSID` cell goes to Transit** — no fee test,
+no campus test, no opt-out test. The activation rule this project is built
+around does not exist on the live path.
+
+That is the 2,507-vs-2,137 gap. The real file carries students who never paid,
+students at Orillia, and the 212 who were approved to opt out and refunded and
+have been riding ever since. It also explains `'2922Opt-in'`: a truthiness test
+on a text column ships whatever is in the cell.
+
+**So byte-identical to legacy is the wrong gate.** Matching that file exactly
+means reproducing it. The gate is that every difference is *explained and
+intended*, which is what `runLegacyDiff()` reports.
+
+## Diffing against the live legacy export
+
+Paste the legacy `LakeheadTransitCards.txt` into cell A1 of a `LegacyExport`
+tab — Sheets splits it one token per row — then run `runLegacyDiff()`.
+
+A tab rather than reading the Drive file the legacy script writes, because
+`DriveApp` needs a Drive OAuth scope and **every scope this project declares is
+one every user of the web app has to grant**. That is already what is holding
+the student page back. One paste a week beats putting Drive on ten thousand
+students' consent screens.
+
+The output is not a line count. Every legacy token belongs to a student, and
+that student has an activation decision with reasons attached, so the report
+reads:
+
+```
+in legacy but not ours: 740 token(s)
+    212 student(s): OPTED_OUT
+     90 student(s): NO_QUALIFYING_FEE
+     68 student(s): CAMPUS_NOT_EXPORTED
+in ours but not legacy: 0 token(s)
+```
+
+Counted **per student, not per token** — everybody appears under both facility
+codes and counting tokens would double every figure.
+
+`OURS_ONLY` is reported separately and never mixed in: that is the direction
+that puts somebody on a bus who is not on one today, and it is the one to read
+first.
+
 ### The file format is measured now, not inferred
 
 A real legacy `LakeheadTransitCards.txt` settled it: **5,014 lines, 50,139
@@ -1002,10 +1059,10 @@ fails fast and by name when one is missing.
 
 Code-complete is not cutover. What is still needed, none of it code:
 
-- ~~A **real legacy output file** to diff.~~ Done — the format constants are
-  measured and the builder reproduces the file byte for byte. What is left is
-  `compareWithLegacyExport_()` reporting `identical` for a full week against
-  live activation output, which tests the *student set* rather than the format.
+- ~~A **real legacy output file** to diff.~~ Done — see *The legacy export has
+  no eligibility rule* below. The format is measured and reproduced byte for
+  byte; the remaining work is accounting for the student-set difference, which
+  `runLegacyDiff()` does by reason.
 - **Confirmation from TSC** of the Colleague field labels in
   `SOURCE_COLUMN_MAP`, and of `SOURCE_EMAIL_COLUMN`, which is blank rather than
   guessed.

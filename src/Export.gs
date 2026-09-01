@@ -307,3 +307,166 @@ function buildExport() {
     };
   });
 }
+
+// --- Diffing against the live legacy export -------------------------------
+
+/**
+ * Where the legacy file gets pasted for comparison.
+ *
+ * A tab rather than the Drive file the legacy script writes, deliberately.
+ * Reading My Drive needs a Drive OAuth scope, and every scope this project
+ * declares is one every user of the web app has to grant -- the same problem
+ * that is already holding the student page back. One paste a week is a better
+ * trade than putting Drive on ten thousand students' consent screens.
+ *
+ * Paste the whole file into A1. Sheets splits it one token per row, which is
+ * the shape this reads, and the tab then doubles as a record of exactly what
+ * was diffed.
+ */
+var LEGACY_EXPORT_TAB = 'LegacyExport';
+var LEGACY_DIFF_TAB = 'LegacyDiff';
+var LEGACY_DIFF_HEADERS = ['Timestamp', 'Side', 'Token', 'BadgeID', 'StudentID', 'Reason'];
+
+/** The pasted legacy file, one token per row of column A. */
+function readLegacyExportTokens_() {
+  var ss = getSpreadsheet_();
+  var sheet = ss.getSheetByName(LEGACY_EXPORT_TAB);
+  if (!sheet || sheet.getLastRow() < 1) return [];
+  return sheet.getRange(1, 1, sheet.getLastRow(), 1).getValues()
+    .map(function (r) { return String(r[0] == null ? '' : r[0]).trim(); })
+    .filter(String);
+}
+
+/**
+ * Explain a difference rather than just counting it. Pure.
+ *
+ * A raw diff says "370 tokens differ", which is not a fact anybody can act on.
+ * Every legacy token belongs to a student, and that student has an activation
+ * decision with reasons attached -- so the interesting output is
+ * "212 OPTED_OUT, 90 NO_QUALIFYING_FEE, 68 CAMPUS_NOT_EXPORTED", which is a
+ * conversation about whether the new rule is right.
+ *
+ * @param ours   token list this system built
+ * @param legacy token list from the legacy file
+ * @param byBadge badge -> { studentId, reasons } from the Badges tab
+ */
+function classifyLegacyDiff_(ours, legacy, byBadge, cfg) {
+  var oursSet = {}, legacySet = {};
+  (ours || []).forEach(function (t) { oursSet[t] = (oursSet[t] || 0) + 1; });
+  (legacy || []).forEach(function (t) { legacySet[t] = (legacySet[t] || 0) + 1; });
+
+  function badgeOf(token) {
+    var fc = (cfg.FACILITY_CODES || []).filter(function (c) {
+      return token.indexOf(String(c)) === 0;
+    })[0];
+    return fc ? token.slice(String(fc).length) : token;
+  }
+
+  var rows = [];
+  var byReason = {};
+  var seenStudent = {};
+
+  Object.keys(legacySet).forEach(function (t) {
+    if (oursSet[t]) return;
+    var badge = badgeOf(t);
+    var hit = byBadge[badge] || {};
+    var reason = hit.reasons || 'NOT_IN_OUR_MASTER';
+    rows.push({ side: 'LEGACY_ONLY', token: t, badgeId: badge,
+                studentId: hit.studentId || '', reason: reason });
+    // Counted per STUDENT, not per token: every student appears under both
+    // facility codes and would otherwise double every figure.
+    var key = (hit.studentId || t) + '|' + reason;
+    if (!seenStudent[key]) {
+      seenStudent[key] = true;
+      byReason[reason] = (byReason[reason] || 0) + 1;
+    }
+  });
+
+  var addedRows = [];
+  Object.keys(oursSet).forEach(function (t) {
+    if (legacySet[t]) return;
+    var badge = badgeOf(t);
+    var hit = byBadge[badge] || {};
+    addedRows.push({ side: 'OURS_ONLY', token: t, badgeId: badge,
+                     studentId: hit.studentId || '', reason: 'we would activate' });
+  });
+
+  return {
+    legacyOnly: rows, oursOnly: addedRows, byReason: byReason,
+    oursCount: (ours || []).length, legacyCount: (legacy || []).length
+  };
+}
+
+/**
+ * Diff this system's export against the legacy file, and explain every
+ * difference.
+ *
+ * Read-only: reads the Badges tab and the pasted legacy file, writes only our
+ * own LegacyDiff tab.
+ *
+ * BYTE-IDENTICAL IS NOT THE GOAL. The legacy export applies no eligibility
+ * rule at all -- it ships every non-empty UPASSID cell, whatever the fee, the
+ * campus or the opt-out marker says -- so reproducing it exactly would mean
+ * reproducing that. The gate is that every difference is explained and
+ * intended, which is what byReason gives you.
+ */
+function runLegacyDiff() {
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  return withLock_(function () {
+    var legacy = readLegacyExportTokens_();
+    if (!legacy.length) {
+      throw new Error('Nothing in the "' + LEGACY_EXPORT_TAB + '" tab. Paste the ' +
+        'legacy LakeheadTransitCards.txt into cell A1 — Sheets splits it one ' +
+        'token per row, which is what this reads.');
+    }
+
+    var state = readBadgeState_();
+    if (!state.length) {
+      throw new Error('The Badges tab is empty. Run runActivation() first — the ' +
+        'diff compares what WE would send, and that is what activation decides.');
+    }
+
+    var byBadge = {};
+    state.forEach(function (b) {
+      if (b.badgeId) byBadge[b.badgeId] = { studentId: b.studentId, reasons: b.reasons };
+    });
+
+    var active = state.filter(function (b) { return b.active; });
+    var built = buildExportTokens_(active, cfg);
+    var mech = compareWithLegacyExport_(
+      renderExportFile_(built.tokens, cfg), legacy.join('\n'));
+    var cls = classifyLegacyDiff_(built.tokens, legacy, byBadge, cfg);
+
+    var now = new Date();
+    replaceRows_(LEGACY_DIFF_TAB, LEGACY_DIFF_HEADERS,
+      cls.legacyOnly.concat(cls.oursOnly).map(function (r) {
+        return { Timestamp: now, Side: r.side, Token: r.token, BadgeID: r.badgeId,
+                 StudentID: r.studentId, Reason: r.reason };
+      }));
+
+    var reasons = Object.keys(cls.byReason).sort(function (a, b) {
+      return cls.byReason[b] - cls.byReason[a];
+    });
+    var summary = 'Legacy diff: ours ' + cls.oursCount + ' tokens, legacy ' +
+      cls.legacyCount + '.\n' +
+      '  identical: ' + (mech.identical ? 'YES' : 'no') + '\n' +
+      '  in legacy but not ours: ' + cls.legacyOnly.length + ' token(s)\n' +
+      (reasons.length
+        ? reasons.map(function (r) {
+            return '      ' + cls.byReason[r] + ' student(s): ' + r;
+          }).join('\n') + '\n'
+        : '') +
+      '  in ours but not legacy: ' + cls.oursOnly.length + ' token(s)' +
+      (cls.oursOnly.length
+        ? ' — READ THESE. We would send somebody the legacy export does not.'
+        : '') + '\n' +
+      '  Byte-identical is NOT the target: the legacy export applies no ' +
+      'eligibility rule, so matching it exactly would reproduce that. Every ' +
+      'line above should be a difference you meant.';
+
+    console.log(summary);
+    return { mechanical: mech, byReason: cls.byReason,
+             legacyOnly: cls.legacyOnly.length, oursOnly: cls.oursOnly.length,
+             summary: summary };
+  });
+}

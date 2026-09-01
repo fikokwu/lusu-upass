@@ -62,7 +62,8 @@ var CONFIG_DEFAULTS_ = {
     'MASTER', 'Master', 'Master_list', 'Badges', 'ActivationLog',
     'ExportHistory', 'InboxFiles', 'DataQuality', 'AuditLog',
     'IngestPreview', 'IngestLog', 'IngestedTabs', 'BadgeFeed', 'BadgeAssignments',
-    'AbsenceStreak', 'OptInResetLog', 'OptInPayments', 'StudentDirectory'
+    'AbsenceStreak', 'OptInResetLog', 'OptInPayments', 'ManualAdditions',
+    'LegacyExport', 'LegacyDiff', 'StudentDirectory'
   ],
   // Sheet IDs (gid) never ingested — the scratch/pimid paste tab. Excluded by
   // ID because names get renamed and the tab holds several conflicting schemas.
