@@ -401,13 +401,29 @@ var CONFIG_DEFAULTS_ = {
   FACILITY_CODES: ['2922', '1943'],
   EXPORT_FILENAME: 'LakeheadTransitCards.txt',   // remote name is FIXED
 
-  // UNVERIFIED. The token format is confirmed against real pimid values, but
-  // these three are inferred from a file nobody has diffed yet. Settle them
-  // with compareWithLegacyExport_() against a real legacy output before
-  // cutover rather than assuming.
-  EXPORT_LINE_ENDING: 'lf',                      // 'lf' | 'crlf'
-  EXPORT_TRAILING_NEWLINE: true,
-  EXPORT_SORT: true,                             // sorted output makes diffs meaningful
+  // OBSERVED, not inferred. Measured against a real legacy
+  // LakeheadTransitCards.txt: 5,014 lines, 50,139 bytes, 2,507 students.
+  // Two of the three guesses these replaced were wrong.
+  EXPORT_LINE_ENDING: 'lf',                      // 'lf' | 'crlf' — confirmed, zero CR bytes
+  // The real file ends on a digit. A trailing newline would have made our
+  // output one byte longer than the legacy file on every single run.
+  EXPORT_TRAILING_NEWLINE: false,
+  // NOT sorted. The legacy file is in master-sheet row order, and sorting
+  // "to make diffs meaningful" would have made every line differ instead.
+  EXPORT_SORT: false,
+
+  // Facility-major, not student-major: all 2922 tokens in student order, then
+  // all 1943 tokens in the SAME student order. Our builder looped students on
+  // the outside and emitted 2922X, 1943X, 2922Y — interleaved, so every line
+  // after the first would have differed even with identical students.
+  EXPORT_GROUP_BY_FACILITY: true,
+
+  // The legacy file contains duplicate tokens where two students hold one
+  // card, and reproducing it means keeping them. Deduplicating is tidier and
+  // is what this builder used to do, but it silently absorbs a data problem
+  // the DUPLICATE_BADGE scan exists to surface — an export that quietly
+  // papers over a shared card is how nobody ever notices one.
+  EXPORT_DEDUPE_TOKENS: false,
   BACKUP_FILE_PREFIX: 'LakeheadTransitCards',    // Drive backups are versioned
   BACKUP_FOLDER_ID: '',
   BACKUP_KEEP: 30,

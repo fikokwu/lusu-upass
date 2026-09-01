@@ -56,19 +56,67 @@ test('one bad badge does not fail the whole export', () => {
   assert.strictEqual(tokens.length, 4, 'the two good badges still ship, 2x facility codes');
 });
 
-test('a badge held by two rows is emitted once', () => {
+// --- the shape of the real legacy file ------------------------------------
+//
+// Measured against a real LakeheadTransitCards.txt: 5,014 lines, 50,139 bytes,
+// 2,507 students, LF, no trailing newline, unsorted, facility-major, with
+// three duplicated badges left in. Three of the four things asserted below
+// were guessed wrong before that file existed, and each one would have made
+// every line of our output differ from the legacy file.
+
+test('tokens are facility-major, not student-major', () => {
   const S = load();
-  // PIM keys on the token, so a duplicate line is meaningless at best.
-  const { tokens } = S.buildExportTokens_(active(['500', '35519'], ['501', '35519']), S.CONFIG_());
-  assert.strictEqual(tokens.length, 2);
+  // The legacy file is all 2922 tokens in student order, then all 1943 tokens
+  // in the SAME student order. Looping students on the outside gives
+  // 2922A, 1943A, 2922B -- which differs from line two onward even when the
+  // students are identical.
+  const { tokens } = S.buildExportTokens_(
+    active(['1', '11111'], ['2', '22222']), S.CONFIG_());
+  assert.deepStrictEqual(tokens,
+    ['292211111', '292222222', '194311111', '194322222']);
 });
 
-test('output is sorted, so diffs against the legacy file are readable', () => {
+test('a badge held by two rows is emitted twice, as the legacy file does', () => {
   const S = load();
+  // The real file carries three such duplicates. Deduplicating is tidier and
+  // is what this builder used to do -- but it silently absorbs the shared card
+  // that DUPLICATE_BADGE exists to surface, and it would leave our file six
+  // lines shorter than the one it has to match.
   const { tokens } = S.buildExportTokens_(
-    active(['1', '99999'], ['2', '11111']), S.CONFIG_()
-  );
-  assert.deepStrictEqual(tokens, [...tokens].sort());
+    active(['500', '35519'], ['501', '35519']), S.CONFIG_());
+  assert.strictEqual(tokens.length, 4);
+  assert.deepStrictEqual(tokens,
+    ['292235519', '292235519', '194335519', '194335519']);
+});
+
+test('output is NOT sorted — the legacy file is in sheet order', () => {
+  const S = load();
+  // Sorting "to make diffs readable" would have made every line differ.
+  const { tokens } = S.buildExportTokens_(
+    active(['1', '99999'], ['2', '11111']), S.CONFIG_());
+  assert.strictEqual(tokens[0], '292299999');
+  assert.notDeepStrictEqual(tokens, [...tokens].sort());
+});
+
+test('the rendered file ends on a digit, not a newline', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  const { tokens } = S.buildExportTokens_(active(['1', '11111']), cfg);
+  const body = S.renderExportFile_(tokens, cfg);
+  assert.doesNotMatch(body, /\n$/);
+  assert.strictEqual(body, '292211111\n194311111');
+  // 9 digits a line, one newline between: the byte count the real file has.
+  assert.strictEqual(body.length, tokens.length * 9 + (tokens.length - 1));
+});
+
+test('a rejected badge is rejected under BOTH facility codes', () => {
+  const S = load();
+  // Validated once in student order rather than inside the facility loop, so
+  // a bad cell cannot slip through on the second pass.
+  const { tokens, rejected } = S.buildExportTokens_(
+    active(['1', 'Opt-in'], ['2', '11111']), S.CONFIG_());
+  assert.strictEqual(rejected.length, 1);
+  assert.deepStrictEqual(tokens, ['292211111', '194311111']);
 });
 
 // --- rendering ------------------------------------------------------------

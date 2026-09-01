@@ -657,8 +657,34 @@ Three things stand between a bad run and Transit:
   students, different order" is distinguishable from "we are about to deactivate
   eighty people".
 
-The export's line ending, trailing newline and sort order are **inferred, not
-observed**. Diff a real legacy file before `DRY_RUN` comes off.
+### The file format is measured now, not inferred
+
+A real legacy `LakeheadTransitCards.txt` settled it: **5,014 lines, 50,139
+bytes, 2,507 students, LF, no trailing newline, unsorted, facility-major**,
+with three duplicated badges left in. Three of the four things the builder did
+were wrong, and each one would have made *every* line differ from the file it
+has to match:
+
+| | assumed | measured |
+|---|---|---|
+| Line ending | LF | LF ✓ |
+| Trailing newline | yes | **no** — the file ends on a digit |
+| Sort order | sorted | **unsorted** — master-sheet row order |
+| Facility grouping | interleaved `2922A, 1943A, 2922B` | **facility-major** — all 2922 in student order, then all 1943 in the same order |
+| Duplicate tokens | deduplicated | **kept** — two students sharing a card appear twice |
+
+Sorting was the instructive one: it was there to *make diffs readable*, and it
+would have made the diff maximally unreadable by shifting every line.
+
+Deduplicating was defensible and is now off, because it silently absorbs the
+shared card that `DUPLICATE_BADGE` exists to surface — and an export that
+quietly papers over a data problem is how nobody ever notices one.
+
+Fed the real file's own badges back through `buildExportTokens_()` and
+`renderExportFile_()`, the output is **byte-identical**: 50,139 bytes, 5,014
+lines, zero rejected. The format half of the Phase 5 gate is closed; what
+remains is running it against live activation output for a week and confirming
+the *students* match, which is a different question from the bytes.
 
 
 ## Ageing out will not fire on a partial file
@@ -976,10 +1002,10 @@ fails fast and by name when one is missing.
 
 Code-complete is not cutover. What is still needed, none of it code:
 
-- A **real legacy output file** to diff. `EXPORT_LINE_ENDING`,
-  `EXPORT_TRAILING_NEWLINE` and `EXPORT_SORT` are inferred; the README has said
-  so since Phase 4 and it is still true. `compareWithLegacyExport_()` must
-  report `identical` for a full week.
+- ~~A **real legacy output file** to diff.~~ Done — the format constants are
+  measured and the builder reproduces the file byte for byte. What is left is
+  `compareWithLegacyExport_()` reporting `identical` for a full week against
+  live activation output, which tests the *student set* rather than the format.
 - **Confirmation from TSC** of the Colleague field labels in
   `SOURCE_COLUMN_MAP`, and of `SOURCE_EMAIL_COLUMN`, which is blank rather than
   guessed.

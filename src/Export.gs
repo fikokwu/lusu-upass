@@ -29,6 +29,10 @@ var EXPORT_APPROVAL_KEY_ = 'EXPORT_APPROVED_COUNT';
  * count. That is intended and permanent: we cannot tell which physical card
  * batch a credential belongs to, so it is registered under both.
  *
+ * The ORDER is facility-major, matching the real legacy file: all 2922 tokens
+ * in student order, then all 1943 tokens in the same student order. See
+ * EXPORT_GROUP_BY_FACILITY.
+ *
  * Badges are re-validated here even though activation already checked them.
  * The legacy export accepted anything truthy and would ship '2922Opt-in' to
  * Transit as a credential; this is the last point before the file leaves and it
@@ -37,22 +41,46 @@ var EXPORT_APPROVAL_KEY_ = 'EXPORT_APPROVED_COUNT';
  * people off the bus to punish one typo.
  */
 function buildExportTokens_(activeRows, cfg) {
-  var seen = {};
-  var tokens = [];
   var rejected = [];
 
-  activeRows.forEach(function (r) {
+  // Validate once, in student order, so a badge rejected under one facility
+  // code cannot be accepted under the other.
+  var badges = [];
+  (activeRows || []).forEach(function (r) {
     var badge = String(r.badgeId == null ? '' : r.badgeId).trim();
     if (!isPlausibleBadgeId_(badge, cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS)) {
       rejected.push({ studentId: r.studentId, badgeId: badge });
       return;
     }
-    cfg.FACILITY_CODES.forEach(function (fc) {
-      var t = pimToken_(fc, badge);
+    badges.push(badge);
+  });
+
+  // FACILITY-MAJOR. The real legacy file is all 2922 tokens in student order,
+  // then all 1943 tokens in the SAME student order -- not one student's pair
+  // followed by the next student's. Looping students on the outside produced
+  // 2922X, 1943X, 2922Y, which differs from the legacy file on every line
+  // after the first even when the students are identical.
+  var emitAll = function (emit) {
+    if (cfg.EXPORT_GROUP_BY_FACILITY) {
+      (cfg.FACILITY_CODES || []).forEach(function (fc) {
+        badges.forEach(function (b) { emit(fc, b); });
+      });
+      return;
+    }
+    badges.forEach(function (b) {
+      (cfg.FACILITY_CODES || []).forEach(function (fc) { emit(fc, b); });
+    });
+  };
+
+  var seen = {};
+  var tokens = [];
+  emitAll(function (fc, badge) {
+    var t = pimToken_(fc, badge);
+    if (cfg.EXPORT_DEDUPE_TOKENS) {
       if (seen[t]) return;
       seen[t] = true;
-      tokens.push(t);
-    });
+    }
+    tokens.push(t);
   });
 
   if (cfg.EXPORT_SORT) tokens.sort();
