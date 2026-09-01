@@ -657,7 +657,7 @@ Three things stand between a bad run and Transit:
   students, different order" is distinguishable from "we are about to deactivate
   eighty people".
 
-## The legacy export has no eligibility rule
+## The counter used to be the eligibility rule
 
 The legacy exporter, in full:
 
@@ -671,18 +671,29 @@ CONFIG.FACILITY_CODES.forEach(fc => {
 });
 ```
 
-`if (rfid)`. **Every non-empty `UPASSID` cell goes to Transit** — no fee test,
-no campus test, no opt-out test. The activation rule this project is built
-around does not exist on the live path.
+`if (rfid)` looks like a missing rule and is not one. **Badge numbers only
+reached column L because a student came to the office and staff put them
+there.** The eligibility check happened at the desk, in person, before the cell
+was ever written — so a non-empty `UPASSID` genuinely meant "approved". The
+column *was* the allowlist, and the export was right to trust it.
 
-That is the 2,507-vs-2,137 gap. The real file carries students who never paid,
-students at Orillia, and the 212 who were approved to opt out and refunded and
-have been riding ever since. It also explains `'2922Opt-in'`: a truthiness test
-on a text column ships whatever is in the cell.
+**What breaks that is the TSC feed.** Once badge numbers arrive automatically
+from the card office, column L fills for students who never came to a counter,
+and `if (rfid)` stops meaning "approved" and starts meaning "has a card". The
+rules in this project are not correcting a historical mistake; they are
+replacing a control that automation removes.
 
-**So byte-identical to legacy is the wrong gate.** Matching that file exactly
-means reproducing it. The gate is that every difference is *explained and
-intended*, which is what `runLegacyDiff()` reports.
+One real gap does survive from the old design. The counter was an **entry**
+control and there was never an **exit** one: nothing revisited column L, so a
+student who was approved once stayed in the file after their circumstances
+changed. That is most of the 2,507-vs-2,137 difference, and it is why 212
+students who were approved to opt out and refunded are still in the live file.
+Drift, not fraud.
+
+**So byte-identical to legacy is the wrong gate.** The old file is the union of
+every approval ever granted; the new one is who qualifies today. The gate is
+that every difference is *explained and intended*, which is what
+`runLegacyDiff()` reports.
 
 ## Diffing against the live legacy export
 

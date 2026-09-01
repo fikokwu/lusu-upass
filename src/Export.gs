@@ -404,11 +404,17 @@ function classifyLegacyDiff_(ours, legacy, byBadge, cfg) {
  * Read-only: reads the Badges tab and the pasted legacy file, writes only our
  * own LegacyDiff tab.
  *
- * BYTE-IDENTICAL IS NOT THE GOAL. The legacy export applies no eligibility
- * rule at all -- it ships every non-empty UPASSID cell, whatever the fee, the
- * campus or the opt-out marker says -- so reproducing it exactly would mean
- * reproducing that. The gate is that every difference is explained and
- * intended, which is what byReason gives you.
+ * BYTE-IDENTICAL IS NOT THE GOAL, and not because the legacy export was
+ * wrong. Its `if (rfid)` test was sound while badge numbers only reached
+ * column L by a student coming to the office: the eligibility check happened
+ * at the desk before the cell was written, so a non-empty cell meant
+ * "approved". The TSC feed is what ends that -- once badges arrive
+ * automatically, the column stops recording an approval and starts recording
+ * a card.
+ *
+ * The old file is therefore the union of every approval ever granted, with no
+ * exit path; ours is who qualifies today. They SHOULD differ. The gate is that
+ * every difference is explained and intended, which is what byReason gives.
  */
 function runLegacyDiff() {
   var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
@@ -460,9 +466,10 @@ function runLegacyDiff() {
       (cls.oursOnly.length
         ? ' — READ THESE. We would send somebody the legacy export does not.'
         : '') + '\n' +
-      '  Byte-identical is NOT the target: the legacy export applies no ' +
-      'eligibility rule, so matching it exactly would reproduce that. Every ' +
-      'line above should be a difference you meant.';
+      '  Byte-identical is NOT the target. The legacy file is the union of ' +
+      'every approval ever granted at the counter, with nothing that ever ' +
+      'removed one; this is who qualifies today. Every line above should be ' +
+      'a difference you meant.';
 
     console.log(summary);
     return { mechanical: mech, byReason: cls.byReason,
