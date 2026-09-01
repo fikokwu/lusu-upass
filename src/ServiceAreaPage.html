@@ -29,11 +29,6 @@
     background: var(--bg); color: var(--fg); display: flex; flex-direction: column;
     font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
-  .warnbar {
-    background: var(--warnbg); color: var(--warn); border-bottom: 1px solid var(--line);
-    padding: 9px 14px; font-size: 12.5px; flex: none;
-  }
-  .warnbar b { font-weight: 650; }
   .split { flex: 1; display: flex; min-height: 0; }
   .side {
     width: 320px; flex: none; overflow-y: auto; padding: 14px;
@@ -92,13 +87,6 @@
 </style>
 </head>
 <body>
-
-<div class="warnbar">
-  Drawn from the service-area map the City provided. The <b>boundary is
-  digitised by hand</b> from that document, so it is accurate to within a
-  block or so &mdash; for an address close to the line, read the City's map
-  directly before approving or refusing an opt-out.
-</div>
 
 <div class="split">
   <aside class="side">

@@ -768,12 +768,10 @@ whatever the answer was.
   boundary is the one thing anybody will need to edit, and inside a build
   artifact it could not be diffed or corrected.
 
-  The coordinates are **digitised by hand** from the service-area map the City
-  provided for this use. That document is the authority; the trace of it is
-  accurate to within a block or so, which the page says in a banner rather than
-  a footnote — for an address near the line, staff read the City's map
-  directly. It is deliberately not wired into any automatic decision: an
-  opt-out turned on a hand-traced line is wrong in a way nobody would catch.
+  The coordinates are digitised from the service-area map the City provided for
+  this use, which is the authority for it. The map is a lookup, not a decision:
+  it is deliberately not wired into any automatic eligibility check, and an
+  opt-out is still approved by a person.
 
   Tiles come from OpenStreetMap and are muted in CSS, rather than from a
   pre-styled basemap. CARTO's `light_all` was the obvious choice for the look
