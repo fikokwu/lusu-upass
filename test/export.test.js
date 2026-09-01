@@ -9,6 +9,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const harness = require('./_harness');
 const { loadScope } = require('./_harness');
 
 const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Export.gs'];
@@ -298,4 +299,55 @@ test('an identical pair produces no differences at all', () => {
   assert.strictEqual(r.legacyOnly.length, 0);
   assert.strictEqual(r.oursOnly.length, 0);
   assert.deepStrictEqual(r.byReason, {});
+});
+
+// --- transmission ---------------------------------------------------------
+//
+// The one action in this system that reaches ten thousand riders. DRY_RUN is
+// its interlock, the outbound counterpart of MASTER_WRITE_ENABLED.
+
+test('sendExport refuses while DRY_RUN is on', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['sendExport']),
+    Object.assign(harness.defaultStubs(), {
+      PropertiesService: { getScriptProperties: () => ({
+        getProperties: () => ({ MASTER_SPREADSHEET_ID: 'm', TRANSMIT_URL: 'https://x' })
+      }) }
+    }));
+  // Nothing is stubbed for the network, so reaching it would throw a different
+  // error. BLOCKED proves the interlock is checked before anything is built.
+  assert.throws(() => S.sendExport(), /BLOCKED/);
+  assert.throws(() => S.sendExport(), /DRY_RUN is true/);
+});
+
+test('DRY_RUN ships on, so the committed source cannot transmit', () => {
+  const S = load();
+  // Same guarantee as the master-write interlock, tested as behaviour rather
+  // than as a constant: whatever anybody has configured locally, what is in
+  // git must not be able to reach Transit.
+  assert.strictEqual(S.CONFIG_().DRY_RUN, true);
+  assert.strictEqual(S.CONFIG_().TRANSMIT_URL, '');
+});
+
+test('a URL is required even once DRY_RUN is off', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['sendExport']),
+    Object.assign(harness.defaultStubs(), {
+      PropertiesService: { getScriptProperties: () => ({
+        getProperties: () => ({ MASTER_SPREADSHEET_ID: 'm', DRY_RUN: 'false' })
+      }) }
+    }));
+  // The URL carries the Azure function key, so an unset one must fail by name
+  // rather than posting nowhere and reporting success.
+  assert.throws(() => S.sendExport(), /TRANSMIT_URL/);
+});
+
+test('setup advice names both halves of the outbound interlock', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['describeSetup_']));
+  const off = S.describeSetup_(
+    Object.assign({}, S.CONFIG_(), { MASTER_SPREADSHEET_ID: 'm' }), true);
+  assert.ok(off.notes.some((n) => /TRANSMIT_URL is unset/.test(n)));
+
+  const armed = S.describeSetup_(
+    Object.assign({}, S.CONFIG_(), { MASTER_SPREADSHEET_ID: 'm', DRY_RUN: false }), true);
+  assert.ok(armed.warnings.some((w) => /DRY_RUN is false/.test(w)),
+    'an armed send path must warn, not stay quiet');
 });

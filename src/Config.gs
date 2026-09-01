@@ -63,7 +63,7 @@ var CONFIG_DEFAULTS_ = {
     'ExportHistory', 'InboxFiles', 'DataQuality', 'AuditLog',
     'IngestPreview', 'IngestLog', 'IngestedTabs', 'BadgeFeed', 'BadgeAssignments',
     'AbsenceStreak', 'OptInResetLog', 'OptInPayments', 'ManualAdditions',
-    'LegacyExport', 'LegacyDiff', 'StudentDirectory'
+    'LegacyExport', 'LegacyDiff', 'LastExportFile', 'StudentDirectory'
   ],
   // Sheet IDs (gid) never ingested — the scratch/pimid paste tab. Excluded by
   // ID because names get renamed and the tab holds several conflicting schemas.
@@ -425,6 +425,24 @@ var CONFIG_DEFAULTS_ = {
   // the DUPLICATE_BADGE scan exists to surface — an export that quietly
   // papers over a shared card is how nobody ever notices one.
   EXPORT_DEDUPE_TOKENS: false,
+  // --- Transmission to Transit --------------------------------------------
+  //
+  // The Azure Function that fronts Transit's SFTP server. The URL carries its
+  // own function key, so it is a CREDENTIAL: it lives in Script Properties and
+  // never in source, and rotating it is a settings change rather than a push.
+  //
+  // Empty means the send path cannot run at all, which is the correct state
+  // until cutover -- see DRY_RUN below, the outbound equivalent of
+  // MASTER_WRITE_ENABLED.
+  TRANSMIT_URL: '',
+  TRANSMIT_TIMEOUT_NOTE: 'UrlFetchApp has no timeout knob; a hung endpoint ' +
+    'fails the execution rather than hanging forever.',
+
+  // What was last sent, kept as our own tab rather than a Drive file. The
+  // legacy script backs up to Drive; DriveApp needs a Drive OAuth scope, and
+  // every scope this project declares is one every web-app user must grant.
+  LAST_EXPORT_TAB: 'LastExportFile',
+
   BACKUP_FILE_PREFIX: 'LakeheadTransitCards',    // Drive backups are versioned
   BACKUP_FOLDER_ID: '',
   BACKUP_KEEP: 30,
@@ -575,6 +593,15 @@ function describeSetup_(cfg, masterWriteEnabled) {
   if (!(cfg.ALERT_RECIPIENTS || []).length) {
     warnings.push('ALERT_RECIPIENTS is empty — a stale or rejected badge feed will be ' +
       'logged and nothing else. The whole point of the staleness check is that somebody hears it.');
+  }
+  if (!cfg.TRANSMIT_URL) {
+    notes.push('TRANSMIT_URL is unset, so sendExport() cannot run. That is correct ' +
+      'before cutover — the existing Azure job is still what reaches Transit.');
+  }
+  if (!cfg.DRY_RUN) {
+    warnings.push('DRY_RUN is false — sendExport() will transmit to Transit for real. ' +
+      'This is the outbound equivalent of MASTER_WRITE_ENABLED and belongs off ' +
+      'until Phase 5 is approved.');
   }
   if (!cfg.SOURCE_EMAIL_COLUMN) {
     warnings.push('SOURCE_EMAIL_COLUMN is unset — runBuildStudentDirectory() cannot map ' +

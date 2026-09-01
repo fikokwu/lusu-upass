@@ -640,6 +640,40 @@ and said "OK" reads exactly like a run that did all of them. `assertWritable_` i
 front, so a blocked run says so immediately instead of reading the whole
 workbook first.
 
+## Transmission to Transit
+
+`sendExport()` builds the file and POSTs it to the Azure Function that fronts
+Transit's SFTP server — the same endpoint and the same payload shape the legacy
+script uses (`{ filename, mimeType, contentBase64 }`). This leg is being taken
+over, not redesigned; the far side is not ours to change.
+
+**`DRY_RUN` is the outbound interlock**, the exact counterpart of
+`MASTER_WRITE_ENABLED` for the spreadsheet. While it is true `sendExport()`
+refuses, so the existing Azure job stays the only thing Transit hears from. Two
+systems sending the same file is worse than either sending it alone.
+
+`TRANSMIT_URL` carries the Azure function key, so it is a **credential**: it
+lives in Script Properties and never in source, and rotating it is a settings
+change rather than a push. Unset, the send path cannot run at all.
+
+**Sending is separate from building, deliberately.** `buildExport()` is safe to
+run at any time and sits in the daily pipeline. `sendExport()` is the one
+action in this system that reaches ten thousand riders, and it should be
+something somebody chose to do rather than a step that happens to follow
+another one. It calls `buildExport()`, so the circuit breaker, the
+empty-file rule and the single-use approval all still stand between a bad run
+and Transit — a blocked build throws before the network is touched.
+
+An HTTP failure is **recorded, not thrown away**: `transmitExport_()` returns
+the code and body rather than raising, so `ExportHistory` gets `SEND_FAILED`
+with the reason and `ALERT_RECIPIENTS` hear about it. Transit keeps the
+previous file either way, so a failed send does not take anybody off a bus — it
+just means nothing new reaches them until it succeeds.
+
+What was sent is kept in a `LastExportFile` tab rather than a Drive file. The
+legacy script backs up to Drive; `DriveApp` needs a Drive OAuth scope, and
+every scope this project declares is one every web-app user must grant.
+
 ## Nothing sends by accident
 
 `buildExport()` reads the `Badges` tab rather than recomputing, so the file and

@@ -477,3 +477,120 @@ function runLegacyDiff() {
              summary: summary };
   });
 }
+
+// --- Transmission to Transit ----------------------------------------------
+
+/**
+ * POST the file to the Azure Function that fronts Transit's SFTP server.
+ *
+ * Returns the outcome rather than throwing on an HTTP error: a failed upload
+ * has to be RECORDED, and an exception thrown from here would lose the
+ * response body that says why. Only a genuine network failure throws, and the
+ * caller catches that too.
+ *
+ * The payload shape is the existing Azure Function's, unchanged --
+ * { filename, mimeType, contentBase64 }. This leg is being taken over, not
+ * redesigned, and the far side is not ours to change.
+ */
+function transmitExport_(filename, content, cfg) {
+  var res = UrlFetchApp.fetch(cfg.TRANSMIT_URL, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      filename: filename,
+      mimeType: 'text/plain',
+      contentBase64: Utilities.base64Encode(content, Utilities.Charset.UTF_8)
+    }),
+    muteHttpExceptions: true
+  });
+  var code = res.getResponseCode();
+  return { ok: code >= 200 && code < 300, code: code, body: res.getContentText() };
+}
+
+/** Keep a readable copy of what was sent, without needing a Drive scope. */
+function saveLastExport_(filename, content, when, cfg) {
+  var rows = content.split('\n').map(function (t) { return { Token: t }; });
+  replaceRows_(cfg.LAST_EXPORT_TAB || 'LastExportFile',
+    ['Token'], rows);
+  var sheet = getSpreadsheet_().getSheetByName(cfg.LAST_EXPORT_TAB || 'LastExportFile');
+  if (sheet) {
+    sheet.getRange(1, 1).setNote(filename + ' sent ' + when +
+      ' — ' + rows.length + ' lines, ' + content.length + ' bytes');
+  }
+  return rows.length;
+}
+
+/**
+ * Build the export and send it to Transit.
+ *
+ * SEPARATE from buildExport() on purpose. Building is safe to run at any time
+ * and sits in the daily pipeline; sending is the one action in this system
+ * that reaches ten thousand riders, and it should be a thing somebody chose to
+ * do rather than a step that happens to follow another one.
+ *
+ * DRY_RUN is the outbound interlock, the counterpart of MASTER_WRITE_ENABLED
+ * for the spreadsheet. While it is true this refuses, so the existing Azure
+ * job stays the only thing Transit hears from.
+ *
+ * Everything the export builder already guards still applies, because this
+ * calls it: the circuit breaker, the empty-file rule, the single-use approval.
+ * A blocked build throws before anything is transmitted.
+ */
+function sendExport() {
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+
+  if (cfg.DRY_RUN) {
+    throw new Error(
+      'BLOCKED: DRY_RUN is true, so nothing is transmitted. This is the outbound ' +
+      'interlock — the existing Azure job is still what reaches Transit, and two ' +
+      'systems sending the same file is worse than either sending it alone. ' +
+      'Set DRY_RUN false in Script Properties only when Phase 5 is approved.'
+    );
+  }
+  requireConfig_(['TRANSMIT_URL']);
+
+  // Builds, runs the circuit breaker, and records BUILT. Throws before we
+  // reach the network if the breaker blocks.
+  var built = buildExport();
+  var now = new Date();
+
+  var result;
+  try {
+    result = transmitExport_(built.filename, built.content, cfg);
+  } catch (e) {
+    appendRows_('ExportHistory', EXPORT_HISTORY_HEADERS, [{
+      Timestamp: now, ActiveStudents: built.activeStudents, Tokens: built.tokens,
+      Status: 'SEND_FAILED', DropPct: built.check.dropPct,
+      Notes: 'Network error: ' + e.message
+    }]);
+    sendAlert_('U-Pass export FAILED to send',
+      'The file was built but could not be transmitted.\n\n' + e.message +
+      '\n\nTransit still holds the previous file, so nobody has lost a pass — ' +
+      'but nothing new reaches them until this succeeds.', cfg);
+    throw e;
+  }
+
+  saveLastExport_(built.filename, built.content, now, cfg);
+
+  appendRows_('ExportHistory', EXPORT_HISTORY_HEADERS, [{
+    Timestamp: now, ActiveStudents: built.activeStudents, Tokens: built.tokens,
+    Status: result.ok ? 'SENT' : 'SEND_FAILED', DropPct: built.check.dropPct,
+    Notes: (result.ok ? 'HTTP ' + result.code : 'HTTP ' + result.code + ': ' +
+      String(result.body).slice(0, 300))
+  }]);
+
+  var summary = (result.ok ? 'Export SENT to Transit: ' : 'Export send FAILED (HTTP ' +
+    result.code + '): ') + built.activeStudents + ' active students, ' +
+    built.tokens + ' credentials, ' + built.content.length + ' bytes.';
+  console.log(summary);
+
+  if (!result.ok) {
+    sendAlert_('U-Pass export was refused (HTTP ' + result.code + ')',
+      summary + '\n\n' + String(result.body).slice(0, 1000) +
+      '\n\nTransit still holds the previous file.', cfg);
+    throw new Error(summary);
+  }
+
+  return { sent: true, code: result.code, activeStudents: built.activeStudents,
+           tokens: built.tokens, bytes: built.content.length, summary: summary };
+}
