@@ -33,7 +33,6 @@
 var INBOX_FILES_HEADERS = ['Timestamp', 'MessageId', 'From', 'Subject', 'Filename', 'Rows', 'Status', 'Notes'];
 
 /** Our shadow of the master's UPASSID column, sourced from the card office. */
-var BADGE_FEED_HEADERS = ['StudentID', 'BadgeID', 'ReceivedAt', 'MessageId'];
 
 var INBOX_STATUS = {
   INGESTED: 'INGESTED',
@@ -403,21 +402,6 @@ function readInboxHistory_() {
     }
   });
   return { seen: seen, lastIngestedAt: last };
-}
-
-/** The badge-feed shadow as stored. Returns [] before the first ingest. */
-function readBadgeFeedEntries_() {
-  var ss = getSpreadsheet_();
-  var sheet = ss.getSheetByName('BadgeFeed');
-  if (!sheet || sheet.getLastRow() < 2) return [];
-  return readObjects_(sheet, BADGE_FEED_HEADERS).rows.map(function (r) {
-    return {
-      studentId: String(field_(r, 'StudentID') == null ? '' : field_(r, 'StudentID')).trim(),
-      badgeId:   String(field_(r, 'BadgeID')   == null ? '' : field_(r, 'BadgeID')).trim(),
-      receivedAt: field_(r, 'ReceivedAt'),
-      messageId:  field_(r, 'MessageId')
-    };
-  });
 }
 
 /**

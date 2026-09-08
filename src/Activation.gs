@@ -854,6 +854,31 @@ function readBadgeAssignmentRows_() {
   });
 }
 
+var BADGE_FEED_HEADERS = ['StudentID', 'BadgeID', 'ReceivedAt', 'MessageId'];
+
+/**
+ * The badge-feed shadow as stored. Returns [] before the first ingest.
+ *
+ * Lives here rather than in Inbox.gs, where it was written. Inbox.gs is the
+ * Gmail half of the feed; this function only reads our own BadgeFeed tab, and
+ * every READ path needs it -- including the student page, which must be
+ * deployable with no mail scope on its consent screen. Left next to the writer
+ * it dragged Gmail into any project that only wanted to answer "is my pass on".
+ */
+function readBadgeFeedEntries_() {
+  var ss = getSpreadsheet_();
+  var sheet = ss.getSheetByName('BadgeFeed');
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return readObjects_(sheet, BADGE_FEED_HEADERS).rows.map(function (r) {
+    return {
+      studentId: String(field_(r, 'StudentID') == null ? '' : field_(r, 'StudentID')).trim(),
+      badgeId:   String(field_(r, 'BadgeID')   == null ? '' : field_(r, 'BadgeID')).trim(),
+      receivedAt: field_(r, 'ReceivedAt'),
+      messageId:  field_(r, 'MessageId')
+    };
+  });
+}
+
 /**
  * The card each student actually holds, per everything we know.
  *

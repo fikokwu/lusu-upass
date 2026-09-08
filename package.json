@@ -6,7 +6,9 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "push": "clasp push",
-    "pull": "clasp pull"
+    "pull": "clasp pull",
+    "build:student": "node tools/build-student.js",
+    "push:student": "node tools/build-student.js && cd student && clasp push"
   },
   "license": "UNLICENSED"
 }
