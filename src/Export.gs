@@ -234,6 +234,32 @@ function approveBlockedExport(expectedCount) {
   return msg;
 }
 
+var LAST_SENT_DIGEST_KEY_ = 'LAST_SENT_DIGEST';
+
+/**
+ * Fingerprint of the file, so an unchanged allowlist is not re-sent hourly.
+ *
+ * A digest rather than re-reading LastExportFile: comparing eight thousand
+ * rows every hour to learn that nothing moved costs more than the send it
+ * saves.
+ */
+function exportDigest_(content) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, content,
+                                 Utilities.Charset.UTF_8)
+    .map(function (b) { return ('0' + (b & 0xFF).toString(16)).slice(-2); })
+    .join('');
+}
+
+function readLastSentDigest_() {
+  return PropertiesService.getScriptProperties()
+    .getProperty(LAST_SENT_DIGEST_KEY_) || '';
+}
+
+function writeLastSentDigest_(digest) {
+  PropertiesService.getScriptProperties()
+    .setProperty(LAST_SENT_DIGEST_KEY_, digest);
+}
+
 function readExportApproval_() {
   var v = PropertiesService.getScriptProperties().getProperty(EXPORT_APPROVAL_KEY_);
   return v == null || v === '' ? null : Number(v);
@@ -590,6 +616,24 @@ function sendExport() {
   var built = buildExport();
   var now = new Date();
 
+  // The pipeline sends every hour; the roster does not change every hour.
+  // Transit holds the previous file until a new one replaces it, so re-posting
+  // identical bytes moves nothing at the farebox — it only fills ExportHistory
+  // with sends that did not change anybody's access, which is exactly the log
+  // somebody reads when they need to know when access DID change.
+  //
+  // The breaker and every other guard have already run above, so a skip here
+  // is never a skipped check.
+  var digest = exportDigest_(built.content);
+  if (cfg.EXPORT_SKIP_UNCHANGED && digest === readLastSentDigest_()) {
+    var same = 'Export unchanged since the last accepted send (' +
+      built.activeStudents + ' active students, ' + built.tokens +
+      ' credentials). Nothing transmitted; Transit already holds this file.';
+    console.log(same);
+    return { sent: false, unchanged: true, activeStudents: built.activeStudents,
+             tokens: built.tokens, bytes: built.content.length, summary: same };
+  }
+
   var result;
   try {
     result = transmitExport_(built.filename, built.content, cfg);
@@ -607,6 +651,9 @@ function sendExport() {
   }
 
   saveLastExport_(built.filename, built.content, now, cfg);
+  // Only after the far side accepted it. Recording the digest on a failed send
+  // would make the next hour treat a file Transit never received as delivered.
+  if (result.ok) writeLastSentDigest_(digest);
 
   appendRows_('ExportHistory', EXPORT_HISTORY_HEADERS, [{
     Timestamp: now, ActiveStudents: built.activeStudents, Tokens: built.tokens,

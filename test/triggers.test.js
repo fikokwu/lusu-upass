@@ -12,8 +12,8 @@ const assert = require('node:assert');
 const { loadScope, defaultStubs } = require('./_harness');
 
 const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Triggers.gs'];
-const EXPOSE = ['MANAGED_HANDLERS', 'WEEKLY_INGEST', 'SEND_EVERY_HOURS',
-                'DAILY_JOBS', 'PIPELINE_HOUR', 'installTriggers'];
+const EXPOSE = ['MANAGED_HANDLERS', 'WEEKLY_INGEST', 'PIPELINE_EVERY_HOURS',
+                'DAILY_JOBS', 'installTriggers'];
 
 function withScriptApp() {
   const created = [];
@@ -53,13 +53,28 @@ test('every trigger installTriggers creates is one removeTriggers can remove', (
     'a handler outside MANAGED_HANDLERS survives removeTriggers() forever');
 });
 
-test('sendExport is scheduled, and is removable', () => {
+test('sendExport is no longer its own trigger, but is still removable', () => {
   const { S, created } = withScriptApp();
   S.installTriggers();
-  // The one trigger that reaches Transit. If this ever stops being removable,
-  // a stale copy keeps sending after the project has moved on.
-  assert.ok(created.includes('sendExport'));
-  assert.ok(S.MANAGED_HANDLERS.includes('sendExport'));
+
+  // Sending happens at the end of runPipeline now. A send on its own timer can
+  // only ever repeat what the last activation said, which is how a payment
+  // taken at the counter sat invisible for a day while twelve sends went out.
+  assert.ok(!created.includes('sendExport'),
+    'sending belongs after activation, not beside it');
+
+  // But it MUST stay owned. It used to be scheduled, and a handler dropped from
+  // MANAGED_HANDLERS stops being removable — an orphaned two-hourly sendExport
+  // would transmit beside the pipeline forever with nothing able to stop it.
+  assert.ok(S.MANAGED_HANDLERS.includes('sendExport'),
+    'a handler we once installed must remain removable');
+});
+
+test('the pipeline runs hourly, and is the only path to Transit', () => {
+  const { S, created } = withScriptApp();
+  assert.strictEqual(S.PIPELINE_EVERY_HOURS, 1);
+  S.installTriggers();
+  assert.strictEqual(created.filter((h) => h === 'runPipeline').length, 1);
 });
 
 test('the registrar ingest runs three times Monday and once Tuesday', () => {

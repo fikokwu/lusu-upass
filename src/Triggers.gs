@@ -11,8 +11,22 @@
  * counter while jobs are running.
  */
 
-/** One run a day, early, after the card office's overnight send. */
-var PIPELINE_HOUR = 6;
+/**
+ * How often the whole chain runs.
+ *
+ * HOURLY, because the chain is the only path from the master into the file
+ * Transit reads. buildExport() reads the Badges tab rather than recomputing,
+ * so nothing a person does — a payment at the counter, a card issued, an
+ * opt-in — reaches a bus until runActivation() has run again. On a daily
+ * pipeline a fee taken at 10am was invisible until the following morning while
+ * twelve sends went out carrying a file computed before it happened.
+ *
+ * Sending is part of the chain rather than its own timer for the same reason:
+ * a send that does not follow an activation can only ever repeat what the last
+ * one said. EXPORT_SKIP_UNCHANGED keeps the hours where nothing moved from
+ * filling ExportHistory with identical rows.
+ */
+var PIPELINE_EVERY_HOURS = 1;
 
 /** Read-only jobs, in working hours so a person is there to read them. */
 var DAILY_JOBS = [
@@ -50,19 +64,13 @@ var WEEKLY_INGEST = [
 ];
 
 /**
- * How often the built file goes to Transit, matching the legacy job's cadence.
+ * Every handler this file OWNS. Anything else found is left alone.
  *
- * PIM pulls six times a day, so the file has to be current on that order. Note
- * what automating this costs: sendExport() was deliberately manual, because it
- * is the one action here that reaches ten thousand riders. On a timer the
- * circuit breaker and the single-use approval become the ONLY things between a
- * bad build and Transit -- and at the annual rollover the breaker blocks every
- * two hours until a human runs approveBlockedExport(). That is correct, and it
- * is loud on purpose.
+ * sendExport stays listed although installTriggers no longer schedules it on
+ * its own: it used to, and a handler dropped from this list stops being
+ * removable. An orphaned two-hourly sendExport would go on transmitting beside
+ * the pipeline forever, with nothing in this project able to stop it.
  */
-var SEND_EVERY_HOURS = 2;
-
-/** Every handler this file installs. Anything else found is left alone. */
 var MANAGED_HANDLERS = ['runPipeline', 'runScheduledIngest', 'sendExport']
   .concat(DAILY_JOBS.map(function (j) { return j.handler; }));
 
@@ -96,8 +104,9 @@ function runPipeline() {
   var failed = false;
   try {
     step('badge feed', runBadgeFeedIngest, false);
+    step('badge write-through', pipelineWriteThrough_, false);
     step('activation', runActivation, true);
-    step('export build', buildExport, false);
+    step('export', pipelineExport_, false);
   } catch (e) {
     failed = true;
   }
@@ -145,6 +154,40 @@ function runScheduledIngest() {
   return r;
 }
 
+
+/**
+ * The write-through step, or a no-op while it is switched off.
+ *
+ * Skipping rather than failing when BADGE_WRITE_THROUGH_ENABLED is false: off
+ * is the correct state until the legacy sender is gone, and a pipeline that
+ * reported a failed step every hour for a deliberate setting would train
+ * everybody to ignore its alerts.
+ *
+ * Nothing about the export depends on this. applyBadgeFeedOverlay_ already
+ * supplies the card office's badges in memory, so the file is the same either
+ * way -- this is what stops BadgeFeed being the only place the master's own
+ * UPASSID column is missing.
+ */
+function pipelineWriteThrough_() {
+  var cfg = CONFIG_();
+  if (!cfg.BADGE_WRITE_THROUGH_ENABLED) {
+    return { summary: 'skipped — BADGE_WRITE_THROUGH_ENABLED is false' };
+  }
+  return runBadgeWriteThrough({ apply: true, unattended: true });
+}
+
+/**
+ * Build, and send when sending is switched on.
+ *
+ * sendExport() calls buildExport() itself, so running both would read the
+ * Badges tab twice and write two ExportHistory rows an hour for one run. While
+ * DRY_RUN is true sendExport refuses outright, and building is what keeps
+ * ExportHistory current and gives runLegacyDiff something to compare.
+ */
+function pipelineExport_() {
+  return CONFIG_().DRY_RUN ? buildExport() : sendExport();
+}
+
 /**
  * Install (or reinstall) this project's triggers. Idempotent.
  *
@@ -158,7 +201,7 @@ function installTriggers() {
   var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
   var removed = removeTriggers();
 
-  ScriptApp.newTrigger('runPipeline').timeBased().atHour(PIPELINE_HOUR).everyDays(1).create();
+  ScriptApp.newTrigger('runPipeline').timeBased().everyHours(PIPELINE_EVERY_HOURS).create();
   DAILY_JOBS.forEach(function (j) {
     ScriptApp.newTrigger(j.handler).timeBased().atHour(j.hour).everyDays(1).create();
   });
@@ -166,26 +209,26 @@ function installTriggers() {
     ScriptApp.newTrigger('runScheduledIngest').timeBased()
       .onWeekDay(ScriptApp.WeekDay[w.day]).atHour(w.hour).create();
   });
-  ScriptApp.newTrigger('sendExport').timeBased().everyHours(SEND_EVERY_HOURS).create();
 
   var who = String(Session.getEffectiveUser().getEmail() || 'unknown');
   var lines = ['Triggers installed as ' + who + ' (they run as this account).',
-               '  runPipeline at ' + PIPELINE_HOUR];
+               '  runPipeline every ' + PIPELINE_EVERY_HOURS + ' hour(s) ' +
+               '(badge feed -> write-through -> activation -> build/send)'];
   DAILY_JOBS.forEach(function (j) { lines.push('  ' + j.handler + ' at ' + j.hour); });
   WEEKLY_INGEST.forEach(function (w) {
     lines.push('  runScheduledIngest ' + w.day + ' at ' + w.hour);
   });
-  lines.push('  sendExport every ' + SEND_EVERY_HOURS + ' hours');
   if (removed) lines.push('  (' + removed + ' previous trigger(s) replaced)');
 
   // The one trigger that reaches Transit. Say so plainly at install time,
   // because "triggers installed" otherwise reads as purely internal.
   var cfgNow = CONFIG_();
   lines.push('', cfgNow.DRY_RUN
-    ? 'sendExport is scheduled but DRY_RUN is TRUE, so it will refuse every run ' +
-      'and send nothing. Set DRY_RUN false in Script Properties when Phase 5 is approved.'
-    : 'WARNING: DRY_RUN is FALSE and sendExport now runs every ' + SEND_EVERY_HOURS +
-      ' hours. Transit will receive this file automatically. Confirm the LEGACY ' +
+    ? 'DRY_RUN is TRUE, so the pipeline stops after building: ExportHistory stays ' +
+      'current and nothing is transmitted. Set DRY_RUN false in Script Properties ' +
+      'when Phase 5 is approved.'
+    : 'WARNING: DRY_RUN is FALSE, so the pipeline transmits at the end of every ' +
+      'run — every ' + PIPELINE_EVERY_HOURS + ' hour(s). Confirm the LEGACY ' +
       'send trigger is switched off — two systems writing the same filename to ' +
       'the same drop is worse than either sending alone.');
 

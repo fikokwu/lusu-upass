@@ -683,7 +683,10 @@ function planBadgeWriteThrough_(masterRows, effectiveBadges, cfg) {
  *
  * Called bare it is a PREVIEW and writes nothing.
  *
- * @param options {{ apply?: boolean, expect?: number }}
+ * @param options {{ apply?: boolean, expect?: number, unattended?: boolean }}
+ *   unattended — for the scheduled pipeline. Drops the expect contract, which
+ *   nothing automated can satisfy, and enforces BADGE_WRITE_THROUGH_MAX_PER_RUN
+ *   in its place.
  */
 function runBadgeWriteThrough(options) {
   var opts = options || {};
@@ -720,7 +723,25 @@ function runBadgeWriteThrough(options) {
                summary: preview };
     }
 
-    if (Number(opts.expect) !== plan.changes.length) {
+    if (opts.unattended) {
+      // A scheduled run cannot name the number it expects, so it gets the other
+      // half of the same promise: a normal hour moves a handful of cards, and a
+      // run that suddenly wants to rewrite thousands is not a busy afternoon at
+      // the card office. Refuse and say so; a person can still do it by hand.
+      var cap = cfg.BADGE_WRITE_THROUGH_MAX_PER_RUN || 500;
+      if (plan.changes.length > cap) {
+        var over = 'BLOCKED: an unattended write-through wanted to change ' +
+          plan.changes.length + ' row(s), over the ' + cap + ' allowed per ' +
+          'scheduled run. Nothing was written. This is the size of a backfill or ' +
+          'of something upstream changing shape, not of an ordinary hour — read ' +
+          'runBadgeWriteThrough() first, then apply it by hand with ' +
+          '{ apply: true, expect: ' + plan.changes.length + ' } if it is right.';
+        // Thrown, not mailed. Alerting from here would put MailApp in a file
+        // the student project copies, and its consent screen must never grow a
+        // mail scope. runPipeline() alerts on any failed step.
+        throw new Error(over);
+      }
+    } else if (Number(opts.expect) !== plan.changes.length) {
       throw new Error(
         'BLOCKED: expected ' + opts.expect + ' change(s) but the plan holds ' +
         plan.changes.length + '. The master or the feed moved since you read the ' +

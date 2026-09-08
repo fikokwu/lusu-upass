@@ -174,6 +174,19 @@ var CONFIG_DEFAULTS_ = {
   // Turning it on does not itself write anything. See runBadgeWriteThrough().
   BADGE_WRITE_THROUGH_ENABLED: false,
 
+  // Ceiling on an UNATTENDED write-through, which the hourly pipeline runs.
+  //
+  // The manual path names the exact number of changes it expects, so nothing
+  // is written that a person did not read first. A scheduled run cannot do
+  // that, so it gets the other half of the same guarantee: a normal hour moves
+  // a handful of cards, and anything above this is not a busy afternoon at the
+  // card office -- it is the feed or the master having changed shape. Refuses
+  // and alerts rather than writing thousands of rows nobody asked for.
+  //
+  // The first backfill is far larger than this on purpose. Run it by hand with
+  // { apply: true, expect: N }, which is not subject to this cap.
+  BADGE_WRITE_THROUGH_MAX_PER_RUN: 500,
+
   // Who may send the feed. Fails CLOSED: an empty list trusts nobody.
   //
   // A From header is a string the sender picks, so the allowlist alone proves
@@ -473,6 +486,20 @@ var CONFIG_DEFAULTS_ = {
   // legacy script backs up to Drive; DriveApp needs a Drive OAuth scope, and
   // every scope this project declares is one every web-app user must grant.
   LAST_EXPORT_TAB: 'LastExportFile',
+
+  // Skip a send whose file is byte-identical to the one last accepted.
+  //
+  // The pipeline now sends every hour, and the roster does not change every
+  // hour. Transit keeps the previous file until a new one replaces it, so
+  // re-uploading the same bytes changes nothing at the farebox -- it just
+  // spends a network call and puts a row in ExportHistory that says a send
+  // happened when nothing about the allowlist moved. Twenty-four of those a
+  // day makes the log unreadable, which is worse than useless: it is the log
+  // somebody will be reading when they need to know when a student's access
+  // actually changed.
+  //
+  // Set false to send unconditionally.
+  EXPORT_SKIP_UNCHANGED: true,
 
   // --- Guardrails ---------------------------------------------------------
   //
