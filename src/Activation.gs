@@ -570,7 +570,10 @@ function assertOrphanRateAcceptable_(result, cfg) {
  * from the feed keep whatever the master holds — the overlay only ever adds
  * information, so a partial feed cannot blank anybody's badge.
  *
- * At Phase 5 this becomes a real write to the master and the shadow retires.
+ * At Phase 5 this becomes a real write to the master — see
+ * runBadgeWriteThrough(), which writes exactly what this lays over the rows.
+ * The overlay stays regardless: it is what keeps the export correct between
+ * a feed arriving and anybody choosing to write the master.
  */
 function applyBadgeFeedOverlay_(masterRows, feedByStudent, cfg) {
   var badgeKey = normalize_(cfg.COL_BADGE_ID);
@@ -597,6 +600,175 @@ function applyBadgeFeedOverlay_(masterRows, feedByStudent, cfg) {
   });
 
   return { rows: rows, added: added, replaced: replaced, unchanged: unchanged };
+}
+
+var BADGE_WRITEBACK_TAB = 'BadgeWriteback';
+var BADGE_WRITEBACK_HEADERS =
+  ['Timestamp', 'StudentID', 'Row', 'PreviousBadge', 'NewBadge', 'Action', 'By'];
+
+/**
+ * Which master rows the effective badges would change. Pure.
+ *
+ * The same source applyBadgeFeedOverlay_ reads, so what gets written is exactly
+ * what the export has already been computed against -- the write cannot make
+ * the master disagree with the file.
+ *
+ * NEVER blanks a cell. A student missing from the feed keeps whatever the
+ * master holds, because a partial file is indistinguishable from a student
+ * whose card did not change, and clearing on absence would take somebody off
+ * the bus for a file that simply did not mention them.
+ *
+ * Implausible badges are REJECTED rather than written. The shadow can hold a
+ * malformed value harmlessly -- buildExportTokens_ filters it at the door --
+ * but the master is read by the legacy script, by staff at the counter and by
+ * every report, and junk written there outlives whatever produced it.
+ */
+function planBadgeWriteThrough_(masterRows, effectiveBadges, cfg) {
+  var idKey = normalize_(cfg.COL_STUDENT_ID);
+  var badgeKey = normalize_(cfg.COL_BADGE_ID);
+  var feed = effectiveBadges || {};
+
+  var changes = [];
+  var rejected = [];
+  var adds = 0, replacements = 0;
+
+  (masterRows || []).forEach(function (r) {
+    var id = normalizeStudentId_(r[idKey]);
+    if (!id) return;
+
+    var next = feed[id];
+    if (!next) return;
+
+    var current = String(r[badgeKey] == null ? '' : r[badgeKey]).trim();
+    if (current === String(next).trim()) return;
+
+    if (!isPlausibleBadgeId_(next, cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS)) {
+      rejected.push({ studentId: id, badgeId: String(next) });
+      return;
+    }
+
+    if (current) replacements++; else adds++;
+    changes.push({
+      studentId: id, row: r._row, previous: current,
+      next: String(next).trim(), action: current ? 'REPLACE' : 'ADD'
+    });
+  });
+
+  return { changes: changes, adds: adds, replacements: replacements,
+           rejected: rejected };
+}
+
+/**
+ * Write the card office's badges through to the master's UPASSID column.
+ *
+ * This is what applyBadgeFeedOverlay_ has been standing in for. The overlay
+ * exists because before cutover we could not write the master, so a badge that
+ * lived only in the feed had to be laid over the rows in memory. Once the
+ * master is ours to write, the shadow stops being the only place the card
+ * office's answer is recorded.
+ *
+ * TWO LOCKS, because this one is genuinely dangerous.
+ *
+ * The danger is not us -- it is the LEGACY script. It exports column L with
+ * `if (rfid)`: no fee test, no campus test, no opt-out test. Writing several
+ * thousand badges into that column while the legacy sender is still on a timer
+ * hands Transit every one of our additions with none of our removals, on the
+ * legacy's next run, through a path none of this project's guards sit on. So:
+ *
+ *   1. BADGE_WRITE_THROUGH_ENABLED must be true, and its comment says plainly
+ *      what has to be off first.
+ *   2. { apply: true, expect: N } must name the exact number of changes, the
+ *      same contract approveBlockedExport() uses. A plan that has moved since
+ *      you read it refuses rather than writing a number you never saw.
+ *
+ * Called bare it is a PREVIEW and writes nothing.
+ *
+ * @param options {{ apply?: boolean, expect?: number }}
+ */
+function runBadgeWriteThrough(options) {
+  var opts = options || {};
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+
+  if (!cfg.BADGE_WRITE_THROUGH_ENABLED) {
+    throw new Error(
+      'BLOCKED: BADGE_WRITE_THROUGH_ENABLED is false, so nothing is written to ' +
+      cfg.COL_BADGE_ID + '. Turn it on ONLY after the legacy sender is off — the ' +
+      'legacy export ships column L with no eligibility rule at all, so filling ' +
+      'that column while it is still running sends our additions without our ' +
+      'removals.'
+    );
+  }
+
+  return withLock_(function () {
+    var master = getMasterSheet_();
+    var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_BADGE_ID]);
+    var plan = planBadgeWriteThrough_(read.rows, readEffectiveBadges_(), cfg);
+
+    var shape = plan.changes.length + ' change(s): ' + plan.adds + ' add(s), ' +
+      plan.replacements + ' replacement(s)' +
+      (plan.rejected.length ? ', ' + plan.rejected.length +
+        ' implausible badge(s) refused' : '');
+
+    if (!opts.apply) {
+      var preview = 'Badge write-through PREVIEW (master untouched) — ' + shape +
+        '.\n  Nothing is written. To apply, run ' +
+        'runBadgeWriteThrough({ apply: true, expect: ' + plan.changes.length + ' }) ' +
+        '— and only once the legacy sender is off.';
+      console.log(preview);
+      return { applied: false, planned: plan.changes.length, adds: plan.adds,
+               replacements: plan.replacements, rejected: plan.rejected,
+               summary: preview };
+    }
+
+    if (Number(opts.expect) !== plan.changes.length) {
+      throw new Error(
+        'BLOCKED: expected ' + opts.expect + ' change(s) but the plan holds ' +
+        plan.changes.length + '. The master or the feed moved since you read the ' +
+        'preview. Re-run runBadgeWriteThrough() and confirm the new number rather ' +
+        'than writing one nobody looked at.'
+      );
+    }
+
+    if (!plan.changes.length) {
+      var none = 'Badge write-through: nothing to do — every master badge already ' +
+        'matches the card office.';
+      console.log(none);
+      return { applied: true, planned: 0, adds: 0, replacements: 0,
+               rejected: plan.rejected, summary: none };
+    }
+
+    // THE INTERLOCK. Everything above this line is a read.
+    assertWritable_(cfg.MASTER_SHEET_NAME);
+
+    // One batched write. Five thousand setValue() calls would not finish inside
+    // the six-minute execution limit, and a run that dies half way would leave
+    // the master in a state no log describes.
+    var badgeCol = col_(read.map, cfg.COL_BADGE_ID);
+    var range = master.getRange(2, badgeCol, master.getLastRow() - 1, 1);
+    var values = range.getValues();
+    plan.changes.forEach(function (c) { values[c.row - 2][0] = c.next; });
+    range.setValues(values);
+    SpreadsheetApp.flush();
+
+    var now = new Date();
+    var who = String(Session.getEffectiveUser().getEmail() || 'unknown');
+    appendRows_(BADGE_WRITEBACK_TAB, BADGE_WRITEBACK_HEADERS,
+      plan.changes.map(function (c) {
+        return { Timestamp: now, StudentID: c.studentId, Row: c.row,
+                 PreviousBadge: c.previous, NewBadge: c.next,
+                 Action: c.action, By: who };
+      }));
+
+    var summary = 'Badge write-through APPLIED to ' + cfg.MASTER_SHEET_NAME +
+      ' — ' + shape + '.\n  Every change is recorded in ' + BADGE_WRITEBACK_TAB +
+      ' with its previous value, so this is reversible by hand.' +
+      '\n  Run runActivation() next: the master now holds what the overlay was ' +
+      'supplying, and the two must be re-reconciled.';
+    console.log(summary);
+    return { applied: true, planned: plan.changes.length, adds: plan.adds,
+             replacements: plan.replacements, rejected: plan.rejected,
+             summary: summary };
+  });
 }
 
 /**
@@ -779,7 +951,21 @@ function advanceAbsenceStreaks_(previous, absentIds, now, judgedAgainst) {
     if (!id) return;
 
     var was = prevById[id];
-    var n = was ? (parseMoney_(field_(was, 'ConsecutiveIngests')) || 0) + 1 : 1;
+
+    // The streak counts FILES, not runs. INGEST_MAX_TABS_PER_RUN stops a large
+    // backlog part-way and tells the operator to run again, so three runs in
+    // one morning are normal and expected -- and each one judged absence
+    // against the same newest tab, advancing 1 -> 2 -> 3 and marking every
+    // student who has simply not registered yet as NOT_CURRENT_STUDENT from a
+    // single file in a single sitting. JudgedAgainst is recorded precisely so
+    // this can be told apart; it was written but never read.
+    //
+    // Fails toward NOT advancing: an unidentifiable file leaves the streak
+    // where it is. Failing the other way costs somebody their bus pass.
+    var sameFile = was &&
+      String(field_(was, 'JudgedAgainst') || '') === String(judgedAgainst || '');
+    var prevN = was ? (parseMoney_(field_(was, 'ConsecutiveIngests')) || 0) : 0;
+    var n = was ? (sameFile ? prevN : prevN + 1) : 1;
     rows.push({
       StudentID: id,
       ConsecutiveIngests: n,
@@ -875,6 +1061,13 @@ function readBadgeState_() {
       studentId: String(field_(r, 'StudentID') == null ? '' : field_(r, 'StudentID')).trim(),
       badgeId:   String(field_(r, 'BadgeID')   == null ? '' : field_(r, 'BadgeID')).trim(),
       active:    String(field_(r, 'Active')).toLowerCase() === 'true',
+      // Carried, not dropped. runLegacyDiff joins on this to explain WHY a
+      // student the legacy file carries is absent from ours, and that
+      // explanation is the whole Phase 5 gate. Projected away, every
+      // difference falls through classifyLegacyDiff_'s fallback and reports
+      // as NOT_IN_OUR_MASTER -- which reads as a broken join across 100% of
+      // deactivations rather than as the reason breakdown it is meant to be.
+      reasons:   String(field_(r, 'Reasons') == null ? '' : field_(r, 'Reasons')).trim(),
       firstSeen: field_(r, 'FirstSeen'),
       lastChanged: field_(r, 'LastChanged')
     };
@@ -892,7 +1085,15 @@ function runActivation() {
   var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
   return withLock_(function () {
     var master = getMasterSheet_();
-    var required = [cfg.COL_STUDENT_ID, cfg.COL_CAMPUS, cfg.COL_BADGE_ID]
+    // COL_ENROL_TYPE belongs here as much as any fee column: activationDecision_
+    // reads it for OPTED_OUT and ENROL_FEE_EXEMPT, and impliedCampus_ reads it
+    // to rescue rows with a blank campus. Left out, getColumnMap_ never checks
+    // it, readObjects_ keys rows off whatever headers happen to exist, and a
+    // renamed header fails SILENTLY and in both directions -- every approved
+    // opt-out returns to the allowlist while every fee-exempt student drops off
+    // it. This column has been renamed once already (Config.gs:259).
+    var required = [cfg.COL_STUDENT_ID, cfg.COL_CAMPUS, cfg.COL_BADGE_ID,
+                    cfg.COL_ENROL_TYPE]
       .concat(cfg.QUALIFYING_FEE_COLUMNS);
     var read = readObjects_(master, required);
 

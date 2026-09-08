@@ -26,8 +26,45 @@ var DAILY_JOBS = [
   { handler: 'checkOptInReset',         hour: 11 }
 ];
 
+/**
+ * The registrar ingest, on the registrar's own rhythm.
+ *
+ * The file lands on Mondays, usually in the afternoon and sometimes not until
+ * the evening, so three passes catch it whenever it actually arrives and the
+ * Tuesday pass catches one that slipped Monday entirely. A pass that finds no
+ * new tab is a no-op: IngestedTabs records what has been applied by sheet ID,
+ * so re-running never re-applies a tab.
+ *
+ * MULTIPLE RUNS PER FILE ARE THE DESIGN, and the absence machinery has to know
+ * it. advanceAbsenceStreaks_ counts FILES, not runs, by comparing JudgedAgainst
+ * -- without that, these four passes would advance every absent student's
+ * streak to 4 against a single Monday tab and mark them NOT_CURRENT_STUDENT
+ * (STALE_ROW_INGESTS is 3) inside one week. The legacy script could run three
+ * times a Monday safely because it had no ageing-out at all; this one cannot.
+ */
+var WEEKLY_INGEST = [
+  { day: 'MONDAY',  hour: 8  },
+  { day: 'MONDAY',  hour: 13 },
+  { day: 'MONDAY',  hour: 17 },
+  { day: 'TUESDAY', hour: 15 }
+];
+
+/**
+ * How often the built file goes to Transit, matching the legacy job's cadence.
+ *
+ * PIM pulls six times a day, so the file has to be current on that order. Note
+ * what automating this costs: sendExport() was deliberately manual, because it
+ * is the one action here that reaches ten thousand riders. On a timer the
+ * circuit breaker and the single-use approval become the ONLY things between a
+ * bad build and Transit -- and at the annual rollover the breaker blocks every
+ * two hours until a human runs approveBlockedExport(). That is correct, and it
+ * is loud on purpose.
+ */
+var SEND_EVERY_HOURS = 2;
+
 /** Every handler this file installs. Anything else found is left alone. */
-var MANAGED_HANDLERS = ['runPipeline'].concat(DAILY_JOBS.map(function (j) { return j.handler; }));
+var MANAGED_HANDLERS = ['runPipeline', 'runScheduledIngest', 'sendExport']
+  .concat(DAILY_JOBS.map(function (j) { return j.handler; }));
 
 /**
  * Badge feed → activation → export build, in that order.
@@ -78,6 +115,37 @@ function runPipeline() {
 }
 
 /**
+ * The scheduled registrar ingest.
+ *
+ * A wrapper rather than pointing the trigger straight at runIngest(), for two
+ * reasons. A time-based trigger passes an EVENT OBJECT as the first argument,
+ * and runIngest's first parameter is its options bag ({only, force, maxTabs})
+ * -- harmless today because the event carries none of those keys, but one
+ * added key away from a scheduled run silently forcing or capping itself.
+ *
+ * And the ingest moves the master, which the Badges tab is derived from. Left
+ * to the 06:00 pipeline alone, a file applied at 17:00 Monday would not reach
+ * the export until Tuesday morning -- so activation follows a real ingest here
+ * rather than waiting. Nothing is sent either way: that is sendExport's job.
+ */
+function runScheduledIngest() {
+  requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var r = runIngest();
+
+  if (!r || !r.tabs || !r.tabs.length) {
+    console.log('Scheduled ingest: no new registrar tab. Nothing applied, ' +
+      'activation left to the daily pipeline.');
+    return r;
+  }
+
+  // The master moved, so the state the export reads from is now stale.
+  var act = runActivation();
+  console.log('Scheduled ingest applied ' + r.tabs.length +
+    ' tab(s); activation re-run.\n' + (act && act.summary ? act.summary : ''));
+  return r;
+}
+
+/**
  * Install (or reinstall) this project's triggers. Idempotent.
  *
  * Removes only handlers in MANAGED_HANDLERS, so a trigger added by hand for
@@ -94,12 +162,32 @@ function installTriggers() {
   DAILY_JOBS.forEach(function (j) {
     ScriptApp.newTrigger(j.handler).timeBased().atHour(j.hour).everyDays(1).create();
   });
+  WEEKLY_INGEST.forEach(function (w) {
+    ScriptApp.newTrigger('runScheduledIngest').timeBased()
+      .onWeekDay(ScriptApp.WeekDay[w.day]).atHour(w.hour).create();
+  });
+  ScriptApp.newTrigger('sendExport').timeBased().everyHours(SEND_EVERY_HOURS).create();
 
   var who = String(Session.getEffectiveUser().getEmail() || 'unknown');
   var lines = ['Triggers installed as ' + who + ' (they run as this account).',
                '  runPipeline at ' + PIPELINE_HOUR];
   DAILY_JOBS.forEach(function (j) { lines.push('  ' + j.handler + ' at ' + j.hour); });
+  WEEKLY_INGEST.forEach(function (w) {
+    lines.push('  runScheduledIngest ' + w.day + ' at ' + w.hour);
+  });
+  lines.push('  sendExport every ' + SEND_EVERY_HOURS + ' hours');
   if (removed) lines.push('  (' + removed + ' previous trigger(s) replaced)');
+
+  // The one trigger that reaches Transit. Say so plainly at install time,
+  // because "triggers installed" otherwise reads as purely internal.
+  var cfgNow = CONFIG_();
+  lines.push('', cfgNow.DRY_RUN
+    ? 'sendExport is scheduled but DRY_RUN is TRUE, so it will refuse every run ' +
+      'and send nothing. Set DRY_RUN false in Script Properties when Phase 5 is approved.'
+    : 'WARNING: DRY_RUN is FALSE and sendExport now runs every ' + SEND_EVERY_HOURS +
+      ' hours. Transit will receive this file automatically. Confirm the LEGACY ' +
+      'send trigger is switched off — two systems writing the same filename to ' +
+      'the same drop is worse than either sending alone.');
 
   var expected = String(cfg.BADGE_FEED_MAILBOX || '').trim().toLowerCase();
   if (expected && who.trim().toLowerCase() !== expected) {

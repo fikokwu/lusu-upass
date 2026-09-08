@@ -356,3 +356,23 @@ test('the sender is shown as a bare address, not a display name', () => {
   const f = S.summariseInboxHistory_(rows, 1, NOW, S.CONFIG_());
   assert.strictEqual(f.recent[0].from, 'co@lusu.ca');
 });
+
+test('a BLOCKED message is retried once the setting is fixed', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['shouldRetryInboxMessage_', 'INBOX_STATUS']));
+
+  // A real card-office file was BLOCKED on a guessed column name. Treating
+  // BLOCKED as terminal meant correcting the column changed nothing: the next
+  // run reported "nothing new" about the very message it was ignoring, which
+  // is indistinguishable from no file having arrived.
+  assert.strictEqual(S.shouldRetryInboxMessage_(S.INBOX_STATUS.BLOCKED), true);
+  assert.strictEqual(S.shouldRetryInboxMessage_(S.INBOX_STATUS.REJECTED), true,
+    'fix BADGE_FEED_SENDERS and the message must become reachable again');
+  assert.strictEqual(S.shouldRetryInboxMessage_(S.INBOX_STATUS.SKIPPED), true,
+    'fix BADGE_FEED_FILENAME_PATTERN and the attachment must be found');
+
+  // The one terminal state. Re-ingesting a file already applied would replay
+  // it over newer badges.
+  assert.strictEqual(S.shouldRetryInboxMessage_(S.INBOX_STATUS.INGESTED), false);
+  // Never seen at all.
+  assert.strictEqual(S.shouldRetryInboxMessage_(undefined), true);
+});

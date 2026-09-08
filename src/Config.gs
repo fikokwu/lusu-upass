@@ -45,7 +45,7 @@ var MASTER_WRITE_ENABLED = true;
  * Empty means no spreadsheet is authorised, and assertWritable_ will name the
  * currently configured ID so it can be pasted here deliberately.
  */
-var WRITE_TARGET_SPREADSHEET_ID = '';  // spreadsheet ID: set locally, never published
+var WRITE_TARGET_SPREADSHEET_ID = '';  // live U-Pass List ID: set locally, never published
 
 /** Defaults. Any key here can be overridden by a Script Property of the same name. */
 var CONFIG_DEFAULTS_ = {
@@ -150,12 +150,29 @@ var CONFIG_DEFAULTS_ = {
   // Pub/Sub leg entirely -- Apps Script reads Gmail natively. The registrar
   // leg still uses infra/sftp-landing/, so that VM stays.
   //
-  // These header names are provisional and MUST be confirmed against a real
-  // file before the matcher is trusted; assertOrphanRateAcceptable_ is the
-  // backstop that turns a wrong guess into a loud failure instead of a
-  // silently empty match.
+  // CONFIRMED against real card-office files, no longer provisional. The
+  // "facilities codes and support for SFT process" CSV carries exactly two
+  // columns: `Student ID | Card Number`. The badge column was guessed as
+  // 'Badge ID' and was wrong -- the header validation caught it and BLOCKED
+  // the file rather than matching nothing, which is what it is there for.
+  //
+  // assertOrphanRateAcceptable_ remains the backstop for a header that matches
+  // but holds the wrong content.
   COL_FEED_STUDENT_ID: 'Student ID',
-  COL_FEED_BADGE_ID: 'Badge ID',
+  COL_FEED_BADGE_ID: 'Card Number',
+
+  // Write the card office's badges through to the master's UPASSID column,
+  // retiring the in-memory overlay as the only place they are recorded.
+  //
+  // OFF, and it must stay off until the LEGACY SENDER IS SWITCHED OFF. The
+  // legacy export ships column L on `if (rfid)` alone -- no fee test, no campus
+  // test, no opt-out test -- so filling that column while its trigger still
+  // runs hands Transit every one of our additions and none of our removals, by
+  // a path no guard in this project sits on. Our own export does not need this
+  // flag at all: applyBadgeFeedOverlay_ already supplies those badges.
+  //
+  // Turning it on does not itself write anything. See runBadgeWriteThrough().
+  BADGE_WRITE_THROUGH_ENABLED: false,
 
   // Who may send the feed. Fails CLOSED: an empty list trusts nobody.
   //
@@ -443,10 +460,6 @@ var CONFIG_DEFAULTS_ = {
   // every scope this project declares is one every web-app user must grant.
   LAST_EXPORT_TAB: 'LastExportFile',
 
-  BACKUP_FILE_PREFIX: 'LakeheadTransitCards',    // Drive backups are versioned
-  BACKUP_FOLDER_ID: '',
-  BACKUP_KEEP: 30,
-
   // --- Guardrails ---------------------------------------------------------
   //
   // The breaker triggers only on a DROP, never on growth. That matters here:
@@ -602,6 +615,11 @@ function describeSetup_(cfg, masterWriteEnabled) {
     warnings.push('DRY_RUN is false — sendExport() will transmit to Transit for real. ' +
       'This is the outbound equivalent of MASTER_WRITE_ENABLED and belongs off ' +
       'until Phase 5 is approved.');
+  }
+  if (cfg.BADGE_WRITE_THROUGH_ENABLED) {
+    warnings.push('BADGE_WRITE_THROUGH_ENABLED is true — runBadgeWriteThrough() can fill ' +
+      cfg.COL_BADGE_ID + ' in the master. The LEGACY export ships that column with no ' +
+      'eligibility rule, so confirm its sender is switched off before writing.');
   }
   if (!cfg.SOURCE_EMAIL_COLUMN) {
     warnings.push('SOURCE_EMAIL_COLUMN is unset — runBuildStudentDirectory() cannot map ' +

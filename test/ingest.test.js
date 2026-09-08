@@ -783,3 +783,41 @@ test('a returning student has their streak cleared, not decremented', () => {
   const rows = S.advanceAbsenceStreaks_(previous, ['500'], now, 'W2');
   assert.deepStrictEqual(rows.map((r) => [r.StudentID, r.ConsecutiveIngests]), [['500', 3]]);
 });
+
+test('a re-run against the SAME file does not advance the streak', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['advanceAbsenceStreaks_']));
+  const now = new Date('2026-09-01T00:00:00Z');
+  const previous = S.readObjects_(fakeSheet('s', [
+    ['StudentID', 'ConsecutiveIngests', 'FirstAbsentAt', 'LastAbsentAt', 'JudgedAgainst'],
+    ['500', '2', now, now, 'FALL 2026 SEP 21']
+  ]), []).rows;
+
+  // INGEST_MAX_TABS_PER_RUN stops a backlog part-way and tells the operator to
+  // run again, so several runs in one morning are the documented workflow. Each
+  // judged absence against the same newest tab and advanced the streak, marking
+  // students NOT_CURRENT_STUDENT from one file in one sitting.
+  const same = S.advanceAbsenceStreaks_(previous, ['500'], now, 'FALL 2026 SEP 21');
+  assert.deepStrictEqual(same.map((r) => [r.StudentID, r.ConsecutiveIngests]),
+    [['500', 2]], 'same file: streak holds');
+
+  const next = S.advanceAbsenceStreaks_(previous, ['500'], now, 'FALL 2026 SEP 28');
+  assert.deepStrictEqual(next.map((r) => [r.StudentID, r.ConsecutiveIngests]),
+    [['500', 3]], 'a genuinely new file still advances');
+});
+
+test('a student sent twice in one tab is added once, and reported', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // A UG and a GR row for one person, or a padded and an unpadded ID. Neither
+  // is in the master yet, so both miss byId and both were appended -- and from
+  // the next ingest byId keeps only the last, leaving the first permanently
+  // un-updated and invisible to absence ageing.
+  const source = rowsFrom(S, SOURCE_HEADERS, [
+    ['777001',  'Ada', 'Lovelace', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG'],
+    ['0777001', 'Ada', 'Lovelace', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'GR']
+  ]);
+  const plan = S.computeIngestPlan_(source, [], cfg);
+
+  assert.strictEqual(plan.toAdd.length, 1, 'one student, one row');
+  assert.strictEqual(plan.errors.length, 1, 'and the conflict is surfaced, not swallowed');
+});

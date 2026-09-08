@@ -364,6 +364,27 @@ function assertInboxAccount_(cfg) {
   );
 }
 
+/**
+ * Whether a message already recorded in InboxFiles should be tried again. Pure.
+ *
+ * Only INGESTED is terminal. REJECTED, BLOCKED and SKIPPED all mean "this
+ * message failed a check that a SETTING can fix" -- a sender not yet
+ * allowlisted, a column name that did not match, a filename pattern that
+ * missed. Treating them as final means correcting the setting changes nothing
+ * and the file can never be taken: the run then reports "nothing new" about a
+ * message it is deliberately ignoring, which reads exactly like no file having
+ * arrived. A real card-office file was BLOCKED on a guessed column name and
+ * became permanently unreachable that way.
+ *
+ * Retrying is self-limiting: BADGE_FEED_SEARCH_DAYS bounds the search window,
+ * so a message that keeps failing ages out of it on its own.
+ *
+ * @param previousStatus the InboxFiles Status, or undefined if never seen
+ */
+function shouldRetryInboxMessage_(previousStatus) {
+  return previousStatus !== INBOX_STATUS.INGESTED;
+}
+
 /** Message IDs already handled, and when the last file actually landed. */
 function readInboxHistory_() {
   var ss = getSpreadsheet_();
@@ -436,7 +457,7 @@ function runBadgeFeedIngest() {
     var candidates = [];
     threads.forEach(function (t) {
       t.getMessages().forEach(function (m) {
-        if (!history.seen[m.getId()]) candidates.push(m);
+        if (shouldRetryInboxMessage_(history.seen[m.getId()])) candidates.push(m);
       });
     });
 

@@ -12,7 +12,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { loadScope, fakeSheet, MASTER_HEADERS } = require('./_harness');
+const { loadScope, fakeSheet, MASTER_HEADERS, defaultStubs } = require('./_harness');
 
 const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Activation.gs'];
 const EXPOSE = [
@@ -24,7 +24,7 @@ const EXPOSE = [
 const load = () => loadScope(FILES, EXPOSE);
 
 /** The badge feed's header row, per COL_FEED_* in Config.gs. */
-const FEED_HEADERS = ['Student ID', 'Badge ID'];
+const FEED_HEADERS = ['Student ID', 'Card Number'];  // the real card-office header
 
 function rowsFrom(S, headers, rows) {
   return S.readObjects_(fakeSheet('t', [headers, ...rows]), []).rows;
@@ -382,4 +382,121 @@ test('the shadow-state and log tabs are ours, never the master', () => {
   assert.doesNotThrow(() => assertWritable_('ActivationLog'));
   assert.ok(S.BADGES_HEADERS.includes('Reasons'), 'state must record why');
   assert.ok(S.ACTIVATION_LOG_HEADERS.includes('Reason'), 'history must record why');
+});
+
+test('the Badges Reasons column survives readBadgeState_', () => {
+  // Dropped from the projection, runLegacyDiff has nothing to join on and
+  // labels every single difference NOT_IN_OUR_MASTER -- which is the entire
+  // evidence the Phase 5 cutover decision is read from.
+  const rows = [
+    ['StudentID', 'BadgeID', 'Active', 'Reasons', 'FirstSeen', 'LastChanged'],
+    ['2348', '35519', 'false', 'OPTED_OUT', '', ''],
+    ['2349', '32620', 'true', '', '', '']
+  ];
+  const S = loadScope(
+    ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Activation.gs'],
+    ['readBadgeState_'],
+    Object.assign(defaultStubs(), {
+      PropertiesService: { getScriptProperties: () => ({
+        getProperties: () => ({ MASTER_SPREADSHEET_ID: 'badges-test' })
+      }) },
+      SpreadsheetApp: {
+        openById: () => ({ getSheetByName: () => fakeSheet('Badges', rows) })
+      }
+    }));
+
+  const state = S.readBadgeState_();
+  assert.strictEqual(state[0].reasons, 'OPTED_OUT');
+  assert.strictEqual(state[1].reasons, '');
+});
+
+test('EnrolType is a required activation column, so a rename fails loudly', () => {
+  // Every other activation input is bound by name and throws when missing.
+  // EnrolType was not, so a renamed header returned undefined and the allowlist
+  // flipped in BOTH directions in silence: every approved opt-out returned to
+  // the file, and every fee-exempt student dropped off it. This column has
+  // already been renamed once.
+  const headers = MASTER_HEADERS.map((h) => (h === 'EnrolType' ? 'Column 9' : h));
+  const rows = [headers,
+    ['2348', 'A', 'B', 'CA$282.00', 'CA$0.00', 'F', 'TBAY', 'UG',
+     'Auto Enrolled, Opt-Out Fee Refunded', 'CA$0.00', '', '35519']];
+
+  const S = loadScope(
+    ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Activation.gs'],
+    ['runActivation'],
+    Object.assign(defaultStubs(), {
+      PropertiesService: { getScriptProperties: () => ({
+        getProperties: () => ({ MASTER_SPREADSHEET_ID: 'enroltype-required' })
+      }) },
+      SpreadsheetApp: {
+        openById: () => ({ getSheetByName: () => fakeSheet('UPass_Master_list', rows) })
+      }
+    }));
+
+  assert.throws(() => S.runActivation(), /EnrolType/);
+});
+
+// --- writing the card office's badges through to the master ----------------
+
+const wtRows = (S, rows) =>
+  S.readObjects_(fakeSheet('m', [MASTER_HEADERS].concat(rows)), []).rows;
+
+test('write-through never blanks a badge the feed did not mention', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['planBadgeWriteThrough_']));
+  // A partial file is indistinguishable from a student whose card did not
+  // change. Clearing on absence would take somebody off the bus over a file
+  // that simply did not mention them.
+  const rows = wtRows(S, [
+    ['500', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '35519'],
+    ['501', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '']
+  ]);
+  const plan = S.planBadgeWriteThrough_(rows, {}, S.CONFIG_());
+  assert.strictEqual(plan.changes.length, 0);
+});
+
+test('write-through separates an add from a replacement, and carries the row', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['planBadgeWriteThrough_']));
+  const rows = wtRows(S, [
+    ['500', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', ''],
+    ['501', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '11111'],
+    ['502', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '33333']
+  ]);
+  // 500 gains one, 501's is superseded by the card office, 502 already agrees.
+  const plan = S.planBadgeWriteThrough_(
+    rows, { 500: '35519', 501: '22222', 502: '33333' }, S.CONFIG_());
+
+  assert.strictEqual(plan.adds, 1);
+  assert.strictEqual(plan.replacements, 1);
+  assert.strictEqual(plan.changes.length, 2, 'an already-matching badge is not a change');
+  // _row is what the batched write indexes by; losing it writes the wrong student.
+  assert.deepStrictEqual(
+    plan.changes.map((c) => [c.studentId, c.row, c.previous, c.next, c.action]),
+    [['500', 2, '', '35519', 'ADD'], ['501', 3, '11111', '22222', 'REPLACE']]);
+});
+
+test('an implausible badge is refused, not written into the master', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['planBadgeWriteThrough_']));
+  // The shadow can hold junk harmlessly — buildExportTokens_ filters it at the
+  // door. The master is read by the legacy script, by staff at the counter and
+  // by every report, and junk written there outlives whatever produced it.
+  const rows = wtRows(S, [
+    ['500', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '']
+  ]);
+  const plan = S.planBadgeWriteThrough_(rows, { 500: 'Opt-in' }, S.CONFIG_());
+  assert.strictEqual(plan.changes.length, 0);
+  assert.deepStrictEqual(plan.rejected, [{ studentId: '500', badgeId: 'Opt-in' }]);
+});
+
+test('write-through refuses while the legacy sender may still be running', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['runBadgeWriteThrough']),
+    Object.assign(defaultStubs(), {
+      PropertiesService: { getScriptProperties: () => ({
+        getProperties: () => ({ MASTER_SPREADSHEET_ID: 'm' })
+      }) }
+    }));
+  // Ships off. The legacy export has no eligibility rule, so filling column L
+  // while its trigger runs sends our additions with none of our removals.
+  assert.strictEqual(S.CONFIG_().BADGE_WRITE_THROUGH_ENABLED, false);
+  assert.throws(() => S.runBadgeWriteThrough(), /BLOCKED/);
+  assert.throws(() => S.runBadgeWriteThrough({ apply: true }), /legacy sender is off/);
 });

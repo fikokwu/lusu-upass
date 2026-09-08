@@ -280,6 +280,18 @@ test('a legacy token we cannot place is named, not silently dropped', () => {
   assert.strictEqual(r.legacyOnly[0].badgeId, '99999');
 });
 
+test('an unplaceable badge counts once, not once per facility code', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['classifyLegacyDiff_']));
+  // The per-student dedup has no studentId to group by here -- the badge is in
+  // no master row, which is the whole meaning of NOT_IN_OUR_MASTER. Grouping on
+  // the token instead counts this student twice, and because this bucket
+  // dominates a real diff it doubles the headline number the cutover decision
+  // is read from. Both facility tokens, one student.
+  const r = S.classifyLegacyDiff_([], ['292299999', '194399999'], {}, S.CONFIG_());
+  assert.strictEqual(r.legacyOnly.length, 2, 'both tokens are still listed');
+  assert.deepStrictEqual(r.byReason, { NOT_IN_OUR_MASTER: 1 });
+});
+
 test('students WE would send that legacy does not are reported separately', () => {
   const S = loadScope(FILES, EXPOSE.concat(['classifyLegacyDiff_']));
   const cfg = S.CONFIG_();
@@ -350,4 +362,80 @@ test('setup advice names both halves of the outbound interlock', () => {
     Object.assign({}, S.CONFIG_(), { MASTER_SPREADSHEET_ID: 'm', DRY_RUN: false }), true);
   assert.ok(armed.warnings.some((w) => /DRY_RUN is false/.test(w)),
     'an armed send path must warn, not stay quiet');
+});
+
+// --- the remote filename --------------------------------------------------
+//
+// PIM pulls a fixed path off the SFTP drop. A renamed file uploads cleanly and
+// returns HTTP 200, so nothing anywhere reports a problem -- Transit simply
+// keeps serving the previous allowlist until somebody notices passes going
+// stale. Silent, and slow to spot, which is why it is pinned by a test rather
+// than by a comment on the constant.
+
+test('the export name is the fixed one, never timestamped', () => {
+  const S = load();
+  // The legacy script carries a commented-out `${FILE_PREFIX}_${ts}.txt`
+  // variant. Enabling that pattern here would break PIM without failing.
+  assert.strictEqual(S.CONFIG_().EXPORT_FILENAME, 'LakeheadTransitCards.txt');
+});
+
+test('the name on the wire is the configured one, unmangled', () => {
+  let posted = null;
+  const S = loadScope(FILES, EXPOSE.concat(['transmitExport_']),
+    Object.assign(harness.defaultStubs(), {
+      UrlFetchApp: {
+        fetch: (url, opts) => {
+          posted = JSON.parse(opts.payload);
+          return { getResponseCode: () => 200, getContentText: () => 'ok' };
+        }
+      },
+      Utilities: {
+        base64Encode: (s) => Buffer.from(s, 'utf8').toString('base64'),
+        Charset: { UTF_8: 'UTF-8' }
+      }
+    }));
+
+  const cfg = Object.assign({}, S.CONFIG_(), { TRANSMIT_URL: 'https://x' });
+  S.transmitExport_(cfg.EXPORT_FILENAME, '292235519', cfg);
+
+  // The Azure function reads `filename` from the payload and writes it to the
+  // drop under that name. This is the whole contract with the far side.
+  assert.strictEqual(posted.filename, 'LakeheadTransitCards.txt');
+  assert.strictEqual(posted.mimeType, 'text/plain');
+});
+
+test('a badge we DO hold is explained, never reported as unknown', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['classifyLegacyDiff_']));
+  const byBadge = {
+    '11111': { studentId: '1', reasons: 'OPTED_OUT' },
+    '22222': { studentId: '2', reasons: '' }
+  };
+  // Three states that must stay distinct. '33333' is in no master row at all;
+  // '11111' we excluded on purpose; '22222' we consider ACTIVE yet did not
+  // export, which only happens when badge validation rejected it -- a student
+  // we believe is eligible and are silently not sending.
+  const r = S.classifyLegacyDiff_(
+    [],
+    ['292211111', '194311111', '292222222', '194322222', '292233333', '194333333'],
+    byBadge, S.CONFIG_());
+  assert.deepStrictEqual(r.byReason, {
+    OPTED_OUT: 1, ACTIVE_BUT_NOT_EXPORTED: 1, NOT_IN_OUR_MASTER: 1
+  });
+});
+
+test('an empty FILE is blocked even when the student count is intact', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // The guard that exists to stop an empty allowlist measured active students,
+  // never the credentials in the file. Ten thousand students whose badges all
+  // failed validation, or a FACILITY_CODES property that parses to [], yields
+  // zero tokens while `current` still reads 10000 -- so every check passed and
+  // a zero-byte file shipped as SENT.
+  assert.throws(() => S.assertExportSane_(10000, 10000, cfg, null, 0),
+    /ZERO credentials/);
+  // Not approvable, exactly like the empty-count case.
+  assert.throws(() => S.assertExportSane_(10000, 10000, cfg, 10000, 0),
+    /Not approvable/);
+  // A healthy run is untouched.
+  assert.strictEqual(S.assertExportSane_(10000, 10000, cfg, null, 20000).ok, true);
 });

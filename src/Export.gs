@@ -156,9 +156,10 @@ function compareWithLegacyExport_(ourText, legacyText) {
  * year is the entire point.
  *
  * @param approvedCount a count previously recorded by approveBlockedExport()
+ * @param tokenCount    credentials actually in the file, when known
  * @returns {{ok, reason, dropPct}}, or throws
  */
-function assertExportSane_(current, previous, cfg, approvedCount) {
+function assertExportSane_(current, previous, cfg, approvedCount, tokenCount) {
   // An empty allowlist deactivates the entire student body. There is no
   // legitimate reason to send one, so unlike a large drop — which at rollover
   // is genuine — this is deliberately NOT approvable.
@@ -167,6 +168,21 @@ function assertExportSane_(current, previous, cfg, approvedCount) {
       'BLOCKED: refusing to send an empty export. An empty file is a valid ' +
       'allowlist containing nobody, so Transit would deactivate every student ' +
       'at the next pull. Fix the upstream problem; there is no approval for this.'
+    );
+  }
+
+  // The student count and the FILE can disagree, and only the file is sent.
+  // Every active student's badge being rejected by isPlausibleBadgeId_, or a
+  // FACILITY_CODES property that parses to [], yields zero tokens while
+  // `current` still reads ten thousand -- so the check above passes, the drop
+  // checks below compare student counts that never moved, and a zero-byte
+  // allowlist ships as SENT. Guarding the count is not guarding the file.
+  if (tokenCount != null && !tokenCount) {
+    throw new Error(
+      'BLOCKED: ' + current + ' active student(s) produced ZERO credentials, so ' +
+      'the file is empty and would deactivate every student at the next pull. ' +
+      'The student count is intact, which means the badges are not: check ' +
+      'FACILITY_CODES and the MIN/MAX_BADGE_DIGITS bounds. Not approvable.'
     );
   }
 
@@ -260,7 +276,8 @@ function buildExport() {
     var now = new Date();
     var check;
     try {
-      check = assertExportSane_(active.length, previous, cfg, approval);
+      check = assertExportSane_(active.length, previous, cfg, approval,
+                                built.tokens.length);
     } catch (e) {
       // A blocked export is recorded, not just thrown. Nobody should have to
       // find out from an execution log why the bus passes stopped updating.
@@ -370,12 +387,31 @@ function classifyLegacyDiff_(ours, legacy, byBadge, cfg) {
     if (oursSet[t]) return;
     var badge = badgeOf(t);
     var hit = byBadge[badge] || {};
-    var reason = hit.reasons || 'NOT_IN_OUR_MASTER';
+
+    // Three distinct states, and collapsing them loses the gate's whole point:
+    //   badge absent from our state      -> NOT_IN_OUR_MASTER, the alarming one
+    //   badge present with reasons       -> those reasons, the intended exclusions
+    //   badge present, active, no reason -> we meant to send them and did not,
+    //     which only happens when isPlausibleBadgeId_ rejected the badge at
+    //     build time. Reporting that as NOT_IN_OUR_MASTER hides a student we
+    //     believe is eligible behind a label saying we have never heard of them.
+    var reason;
+    if (!byBadge[badge]) {
+      reason = 'NOT_IN_OUR_MASTER';
+    } else {
+      reason = hit.reasons || 'ACTIVE_BUT_NOT_EXPORTED';
+    }
     rows.push({ side: 'LEGACY_ONLY', token: t, badgeId: badge,
                 studentId: hit.studentId || '', reason: reason });
     // Counted per STUDENT, not per token: every student appears under both
     // facility codes and would otherwise double every figure.
-    var key = (hit.studentId || t) + '|' + reason;
+    //
+    // Falls back to the BADGE, never the token. A badge absent from our master
+    // has no studentId to group by, and that is precisely the NOT_IN_OUR_MASTER
+    // case -- keying on the token there would count each student twice and
+    // double the headline figure in the one reason that dominates a real diff.
+    // One badge is one student; two facility tokens are not.
+    var key = (hit.studentId || 'badge:' + badge) + '|' + reason;
     if (!seenStudent[key]) {
       seenStudent[key] = true;
       byReason[reason] = (byReason[reason] || 0) + 1;

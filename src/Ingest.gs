@@ -157,6 +157,9 @@ function computeIngestPlan_(sourceRows, masterRows, cfg) {
   var plan = { toAdd: [], toUpdate: [], priceStamps: [], absentFromSource: [],
                keptOverBlank: [], enrolStamps: [], blank: 0, unchanged: 0, errors: [] };
   var seenFromSource = {};
+  // Canonical IDs already queued as ADDS by this same plan. byId only indexes
+  // the MASTER, so it cannot see a student this tab is sending twice.
+  var plannedAdds = {};
 
   // Index the master by canonical student ID.
   var byId = {};
@@ -181,6 +184,22 @@ function computeIngestPlan_(sourceRows, masterRows, cfg) {
 
     var existing = byId[id];
     if (!existing) {
+      // One student, one row. A registrar tab can carry the same person twice
+      // -- a UG and a GR row, or a padded and an unpadded ID -- and both miss
+      // byId because neither is in the master yet. Adding both writes two rows
+      // for one person, and from the very next ingest byId keeps only the LAST
+      // of them: the first is never updated, never price-stamped, and (because
+      // findAbsentFromSource_ walks byId) invisible to absence ageing. It rides
+      // on last term's fee and campus indefinitely -- precisely the permanent
+      // row the absence machinery exists to prevent.
+      if (plannedAdds[id]) {
+        plan.errors.push('Duplicate student in source tab: "' + id + '" appears ' +
+          'more than once. Added once; the later row(s) were NOT applied. ' +
+          'Confirm which record is right rather than letting both through.');
+        return;
+      }
+      plannedAdds[id] = true;
+
       // A new student arrives with their enrolment type already set from the
       // levy, rather than blank until somebody notices.
       var derivedNew = deriveEnrolType_('', record[cfg.COL_SLBUS], cfg);
