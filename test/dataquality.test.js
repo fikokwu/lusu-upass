@@ -228,3 +228,23 @@ test('a multi-value cell is checked token by token', () => {
   assert.match(found[0].Detail, /"Refunded"/);
   assert.doesNotMatch(found[0].Detail, /"Auto Enrolled"/);
 });
+
+test('BAR2 is a known campus but never an exporting one', () => {
+  const S = loadScope(FILES, EXPOSE);
+  const cfg = S.CONFIG_();
+  // A new campus joins the spelling list so the scan stops flagging it. It must
+  // NOT join EXPORT_CAMPUSES: Thunder Bay Transit is the only operator this
+  // pass works on, and widening that list to quiet a data-quality finding puts
+  // students on a bus their campus is nowhere near.
+  assert.ok(cfg.KNOWN_CAMPUSES.includes('BAR2'));
+  assert.ok(!cfg.EXPORT_CAMPUSES.includes('BAR2'));
+  assert.deepStrictEqual(cfg.EXPORT_CAMPUSES, ['TBAY'],
+    'Thunder Bay is the only operator this pass is good on');
+});
+
+test('every campus that is not Thunder Bay stays off the allowlist', () => {
+  const S = loadScope(FILES, EXPOSE);
+  const cfg = S.CONFIG_();
+  const riding = cfg.KNOWN_CAMPUSES.filter((c) => cfg.EXPORT_CAMPUSES.includes(c));
+  assert.deepStrictEqual(riding, ['TBAY']);
+});

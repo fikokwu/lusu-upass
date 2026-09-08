@@ -409,8 +409,22 @@ var CONFIG_DEFAULTS_ = {
   // human decision -- so the ingest would stop maintaining those rows and
   // leave them on the old spelling for good.
   ENROL_DERIVED_VALUES: ['Auto Enrolled', 'Auto Enrol', 'Not Enrolled'],
+  // TWO LISTS, TWO JOBS. Do not merge them.
+  //
+  // EXPORT_CAMPUSES is who may ride: it gates activation and wouldExport_, and
+  // it is Thunder Bay alone because Thunder Bay Transit is the only operator
+  // this pass is good on. KNOWN_CAMPUSES is only a spelling list -- what
+  // DataQuality accepts without raising UNKNOWN_CAMPUS, what the staff app
+  // offers in its dropdown, and what staffSetCampus validates against.
+  //
+  // A new campus therefore joins KNOWN_CAMPUSES and nothing else. Adding one to
+  // EXPORT_CAMPUSES to silence a data-quality finding would put a campus that
+  // Thunder Bay Transit does not serve onto the allowlist, and the finding it
+  // silenced (SLBUS_ON_NON_TBAY) is the one that would have told you.
   EXPORT_CAMPUSES: ['TBAY'],
-  KNOWN_CAMPUSES: ['TBAY', 'ORIL', 'BARR', 'KENO'],
+  // BAR2 is the second Barrie campus, added 2026-09-07. Registrar-issued, so
+  // it is a real value rather than a typo the scan should keep reporting.
+  KNOWN_CAMPUSES: ['TBAY', 'ORIL', 'BARR', 'BAR2', 'KENO'],
 
   // --- Export -------------------------------------------------------------
   // Every badge is emitted once per facility code. This is intended and
