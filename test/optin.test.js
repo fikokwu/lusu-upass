@@ -410,3 +410,91 @@ test('a recorded campus is never overruled by the entitlement', () => {
   assert.strictEqual(d.campusImplied, false);
   assert.deepStrictEqual(d.reasons, ['CAMPUS_NOT_EXPORTED']);
 });
+
+// --- backfilling the ledger ------------------------------------------------
+//
+// The reset spares a student only if OptInPayments holds a dated opt-in for
+// them this academic year. Anyone who paid another way is cleared on the 15th
+// and loses a pass they paid for, so the backfill is what stands between the
+// counter's paper record and that outcome.
+
+const BF_HEADERS = ['StudentID', 'Name', 'CurrentFee', 'CurrentEnrolType',
+                    'PaidAmount', 'Method', 'Reference', 'PaidOn', 'Note'];
+
+function bfRows(S, rows) {
+  return S.readObjects_(fakeSheet('b', [BF_HEADERS].concat(rows)), []).rows;
+}
+
+const bfLoad = () => loadScope(FILES, EXPOSE.concat(
+  ['planOptInBackfill_', 'readObjects_', 'CONFIG_']));
+
+test('a backfill row must carry the date the money changed hands', () => {
+  const S = bfLoad();
+  // Stamping it "now" would outrank a refund taken last week and protect a
+  // student who is no longer opted in — currentYearOptInIds_ takes the LATEST
+  // action, so the date is not decoration.
+  const r = S.planOptInBackfill_(
+    bfRows(S, [['500', 'A B', 'CA$316.00', 'Opt-in', '316', 'cash', '', '', '']]),
+    {}, 2026, S.CONFIG_());
+  assert.strictEqual(r.entries.length, 0);
+  assert.match(r.errors[0], /PaidOn is blank/);
+});
+
+test('a payment dated to another academic year is refused, not filed', () => {
+  const S = bfLoad();
+  // A row filed to 2025 protects nobody from the 2026 reset, and would look
+  // exactly like a completed backfill.
+  const r = S.planOptInBackfill_(
+    bfRows(S, [['500', 'A B', 'CA$316.00', 'Opt-in', '316', 'cash', '', new Date('2026-03-02'), '']]),
+    {}, 2026, S.CONFIG_());
+  assert.strictEqual(r.entries.length, 0);
+  assert.match(r.errors[0], /protects nobody/);
+});
+
+test('a student the ledger already protects is skipped, not duplicated', () => {
+  const S = bfLoad();
+  const r = S.planOptInBackfill_(
+    bfRows(S, [['500', 'A B', 'CA$316.00', 'Opt-in', '316', 'cash', '', new Date('2026-09-01'), '']]),
+    { 500: true }, 2026, S.CONFIG_());
+  assert.strictEqual(r.entries.length, 0);
+  assert.strictEqual(r.skipped, 1);
+  assert.deepStrictEqual(r.errors, []);
+});
+
+test('a blank amount means "did not pay", not "pay nothing"', () => {
+  const S = bfLoad();
+  // The worksheet is generated with every at-risk student on it. Rows left
+  // untouched are the ones who did not pay, and must be ignored silently
+  // rather than written as zero-value opt-ins.
+  const r = S.planOptInBackfill_(
+    bfRows(S, [['500', 'A B', 'CA$316.00', 'Opt-in', '', '', '', '', '']]),
+    {}, 2026, S.CONFIG_());
+  assert.strictEqual(r.entries.length, 0);
+  assert.strictEqual(r.skipped, 1);
+  assert.deepStrictEqual(r.errors, []);
+});
+
+test('a good row carries its own date through to the ledger entry', () => {
+  const S = bfLoad();
+  const when = new Date('2026-09-01T14:00:00Z');
+  const r = S.planOptInBackfill_(
+    bfRows(S, [['0000500', 'A B', 'CA$316.00', 'Opt-in', 'CA$316.00', 'cash', 'R1', when, 'paper receipt']]),
+    {}, 2026, S.CONFIG_());
+  assert.deepStrictEqual(r.errors, []);
+  assert.strictEqual(r.entries.length, 1);
+  assert.strictEqual(r.entries[0].studentId, '500', 'padded IDs are the same student');
+  assert.strictEqual(r.entries[0].amount, 316);
+  assert.strictEqual(r.entries[0].when.getTime(), when.getTime());
+});
+
+test('the same student listed twice is refused', () => {
+  const S = bfLoad();
+  const when = new Date('2026-09-01');
+  const r = S.planOptInBackfill_(
+    bfRows(S, [
+      ['500', 'A B', 'CA$316.00', 'Opt-in', '316', 'cash', '', when, ''],
+      ['500', 'A B', 'CA$316.00', 'Opt-in', '316', 'cash', '', when, '']
+    ]), {}, 2026, S.CONFIG_());
+  assert.strictEqual(r.entries.length, 1);
+  assert.match(r.errors[0], /listed twice/);
+});

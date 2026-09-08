@@ -456,3 +456,237 @@ function staffSetEnrolType(studentId, value, note) {
     return { studentId: id, row: target._row, from: from, to: to, changed: true };
   });
 }
+
+// --- Backfilling the ledger ------------------------------------------------
+//
+// The September reset spares a student only if OptInPayments holds a dated
+// opt-in for them THIS academic year. That ledger is written by the staff app,
+// so an opt-in taken any other way -- typed straight into the Optin Fee cell,
+// taken before this system was live, recorded on paper -- protects nobody. On
+// 15 September those students are cleared and lose a pass they paid for.
+//
+// Nothing can infer them from the sheet. A brand-new opt-in and last year's
+// leftover are the same number in the same cell; that indistinguishability is
+// the entire reason the ledger exists. So the backfill cannot be automatic --
+// it lists who is exposed and a person says which of them actually paid.
+
+var OPTIN_BACKFILL_TAB = 'OptInBackfill';
+var OPTIN_BACKFILL_HEADERS = [
+  'StudentID', 'Name', 'CurrentFee', 'CurrentEnrolType',
+  'PaidAmount', 'Method', 'Reference', 'PaidOn', 'Note'
+];
+
+/**
+ * List every student the reset would clear, for a human to triage.
+ *
+ * Writes the worksheet and nothing else — no ledger row, no master cell. The
+ * three right-hand columns come back blank because only a person can fill
+ * them: this is the list of people AT RISK, not the list of people who paid.
+ *
+ * Delete the rows for students who did not pay this year. Fill in the rest.
+ */
+function prepareOptInBackfill() {
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var now = new Date();
+  var year = academicYearOf_(now, cfg.ACADEMIC_YEAR_START_MONTH);
+
+  return withLock_(function () {
+    var read = readObjects_(getMasterSheet_(),
+      [cfg.COL_STUDENT_ID, cfg.COL_OPTIN_FEE, cfg.COL_ENROL_TYPE]);
+    var paid = currentYearOptInIds_(readOptInPayments_(), year);
+    var plan = planOptInReset_(read.rows, cfg, paid);
+
+    var byId = {};
+    read.rows.forEach(function (r) {
+      var id = normalizeStudentId_(field_(r, cfg.COL_STUDENT_ID));
+      if (id) byId[id] = r;
+    });
+
+    replaceRows_(OPTIN_BACKFILL_TAB, OPTIN_BACKFILL_HEADERS,
+      plan.map(function (p) {
+        var r = byId[p.studentId] || {};
+        return {
+          StudentID: p.studentId,
+          Name: String(field_(r, cfg.COL_FIRST_NAME) || '') + ' ' +
+                String(field_(r, cfg.COL_LAST_NAME) || ''),
+          CurrentFee: p.feeFrom,
+          CurrentEnrolType: p.markerFrom,
+          PaidAmount: '', Method: '', Reference: '', PaidOn: '', Note: ''
+        };
+      }));
+
+    var summary = 'Opt-in backfill worksheet: ' + plan.length + ' student(s) the ' +
+      year + '-' + String(year + 1).slice(2) + ' reset would clear, ' +
+      Object.keys(paid).length + ' already protected by the ledger.\n' +
+      '  Written to "' + OPTIN_BACKFILL_TAB + '". DELETE the rows for anyone who ' +
+      'did not pay this year, fill PaidAmount / Method / PaidOn for those who ' +
+      'did, then run runOptInBackfill().\n' +
+      '  Nothing here is a payment record yet. Rows left with a blank ' +
+      'PaidAmount are ignored.';
+    console.log(summary);
+    return { atRisk: plan.length, protected: Object.keys(paid).length, summary: summary };
+  });
+}
+
+/**
+ * Check the worksheet. Pure, so the refusals are testable.
+ *
+ * PaidOn is required rather than defaulted to today. currentYearOptInIds_ takes
+ * each student's LATEST action, so a backfilled row stamped now would outrank a
+ * refund taken last week and protect somebody who is no longer opted in. The
+ * date is a fact the receipt already carries; guessing it rewrites history in
+ * the one direction that costs money.
+ */
+function planOptInBackfill_(rows, alreadyPaid, year, cfg) {
+  var entries = [];
+  var errors = [];
+  var skipped = 0;
+  var seen = {};
+
+  (rows || []).forEach(function (r) {
+    var id = normalizeStudentId_(field_(r, 'StudentID'));
+    var rawAmount = field_(r, 'PaidAmount');
+    if (!id) return;
+    if (String(rawAmount == null ? '' : rawAmount).trim() === '') { skipped++; return; }
+
+    var where = 'student ' + id;
+    if (seen[id]) { errors.push(where + ': listed twice in the worksheet.'); return; }
+    seen[id] = true;
+
+    if (alreadyPaid[id]) {
+      skipped++;
+      return;   // the ledger already protects them; a second row proves nothing
+    }
+
+    var value = parseMoney_(rawAmount);
+    var ceiling = cfg.OPTIN_MAX_AMOUNT || 1000;
+    if (value <= 0) {
+      errors.push(where + ': "' + rawAmount + '" is not an amount.');
+      return;
+    }
+    if (value > ceiling) {
+      errors.push(where + ': $' + value + ' is above the $' + ceiling + ' typo guard.');
+      return;
+    }
+    if (!String(field_(r, 'Method') == null ? '' : field_(r, 'Method')).trim()) {
+      errors.push(where + ': Method is blank — "I paid at the desk" is ' +
+        'unanswerable without it.');
+      return;
+    }
+
+    var paidOn = field_(r, 'PaidOn');
+    var when = (paidOn instanceof Date) ? paidOn : new Date(paidOn);
+    if (!paidOn || isNaN(when.getTime())) {
+      errors.push(where + ': PaidOn is blank or unreadable. It decides which ' +
+        'academic year this counts for and whether it outranks a later refund.');
+      return;
+    }
+    var paidYear = academicYearOf_(when, cfg.ACADEMIC_YEAR_START_MONTH);
+    if (paidYear !== year) {
+      errors.push(where + ': PaidOn falls in ' + paidYear + '-' +
+        String(paidYear + 1).slice(2) + ', not ' + year + '-' +
+        String(year + 1).slice(2) + '. A row filed to another year protects nobody.');
+      return;
+    }
+
+    entries.push({
+      studentId: id, amount: value, when: when,
+      method: String(field_(r, 'Method')).trim(),
+      reference: String(field_(r, 'Reference') == null ? '' : field_(r, 'Reference')).trim(),
+      note: String(field_(r, 'Note') == null ? '' : field_(r, 'Note')).trim()
+    });
+  });
+
+  return { entries: entries, errors: errors, skipped: skipped };
+}
+
+/**
+ * Write the missing ledger rows.
+ *
+ * Touches OptInPayments and NOTHING else. These students already have the fee
+ * in their master cell — that is why the reset was going to clear them — so
+ * there is nothing to write there, and this stays off the master entirely.
+ *
+ * Preview by default. Apply with the exact count, the same contract as
+ * runOptInReset() and approveBlockedExport().
+ */
+function runOptInBackfill(options) {
+  var opts = options || {};
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var year = academicYearOf_(new Date(), cfg.ACADEMIC_YEAR_START_MONTH);
+
+  return withLock_(function () {
+    var ss = getSpreadsheet_();
+    var sheet = ss.getSheetByName(OPTIN_BACKFILL_TAB);
+    if (!sheet || sheet.getLastRow() < 2) {
+      throw new Error('Nothing in "' + OPTIN_BACKFILL_TAB + '". Run ' +
+        'prepareOptInBackfill() first — it lists the students the reset would clear.');
+    }
+
+    var rows = readObjects_(sheet, OPTIN_BACKFILL_HEADERS).rows;
+    var alreadyPaid = currentYearOptInIds_(readOptInPayments_(), year);
+    var plan = planOptInBackfill_(rows, alreadyPaid, year, cfg);
+
+    var shape = plan.entries.length + ' ledger row(s) to write' +
+      (plan.skipped ? ', ' + plan.skipped + ' row(s) ignored (blank amount, or ' +
+        'already protected)' : '') +
+      (plan.errors.length ? ', ' + plan.errors.length + ' row(s) REFUSED' : '');
+
+    if (plan.errors.length) {
+      var refused = 'Opt-in backfill REFUSED — fix these and re-run:\n  ' +
+        plan.errors.join('\n  ') + '\n\n' + shape +
+        '\n  Nothing was written. One bad row does not get to write the others, ' +
+        'because a half-applied backfill is impossible to tell from a complete one.';
+      console.log(refused);
+      throw new Error(refused);
+    }
+
+    if (!opts.apply) {
+      var preview = 'Opt-in backfill PREVIEW (nothing written) — ' + shape + '.\n' +
+        '  These students paid but hold no ' + year + ' ledger entry, so the reset ' +
+        'would clear them on ' + cfg.OPTIN_RESET_DAY + ' September.\n' +
+        '  Apply with runOptInBackfill({ apply: true, expect: ' +
+        plan.entries.length + ' }).';
+      console.log(preview);
+      return { applied: false, planned: plan.entries.length,
+               skipped: plan.skipped, summary: preview };
+    }
+
+    if (Number(opts.expect) !== plan.entries.length) {
+      throw new Error('Refusing: you approved ' + opts.expect + ' row(s) but ' +
+        plan.entries.length + ' now qualify. The worksheet changed since you read ' +
+        'it. Re-run runOptInBackfill() and check the new number.');
+    }
+    if (!plan.entries.length) {
+      return { applied: true, planned: 0, skipped: plan.skipped,
+               summary: 'Opt-in backfill: nothing to write.' };
+    }
+
+    var user = String(Session.getEffectiveUser().getEmail() || 'unknown');
+    appendRows_(OPTIN_PAYMENTS, OPTIN_PAYMENT_HEADERS,
+      plan.entries.map(function (e) {
+        return {
+          // The payment's own date, not now: this row has to sort against the
+          // student's other actions the way the receipt would.
+          Timestamp: e.when, AcademicYear: year, StudentID: e.studentId,
+          Action: OPTIN_ACTIONS.OPT_IN, Amount: e.amount,
+          Method: e.method, Reference: e.reference,
+          // Never dressed up as a transaction this system watched happen.
+          FeeFrom: '', FeeTo: '', User: user,
+          Note: ('BACKFILL — recorded ' + new Date().toISOString().slice(0, 10) +
+            ' from the counter record, not observed by this system' +
+            (e.note ? '; ' + e.note : ''))
+        };
+      }));
+    SpreadsheetApp.flush();
+
+    var summary = 'Opt-in backfill APPLIED: ' + plan.entries.length +
+      ' ledger row(s) written to ' + OPTIN_PAYMENTS + '. The master was not ' +
+      'touched — these students already hold the fee.\n' +
+      '  Re-run runOptInReset() and confirm the cleared count dropped by ' +
+      plan.entries.length + '.';
+    console.log(summary);
+    return { applied: true, planned: plan.entries.length,
+             skipped: plan.skipped, summary: summary };
+  });
+}
