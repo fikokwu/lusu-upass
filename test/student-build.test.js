@@ -30,10 +30,16 @@ test('the student project builds with no leaks', () => {
 });
 
 test('the student consent screen stays at two scopes', () => {
-  // Every scope here is one ten thousand students must grant to see whether a
-  // bus pass works. Read-only, because the page only ever reads.
+  // Every scope here is one a student must grant to see whether a bus pass
+  // works, so the list is the point of the whole split.
+  //
+  // NOT spreadsheets.readonly, which would be the honest description of what
+  // this page does and does not work: that scope covers the Sheets REST API,
+  // while SpreadsheetApp.openById demands full .../auth/spreadsheets even to
+  // read a cell. Tried, and it fails at runtime with "Specified permissions
+  // are not sufficient".
   assert.deepStrictEqual(manifest.oauthScopes.sort(), [
-    'https://www.googleapis.com/auth/spreadsheets.readonly',
+    'https://www.googleapis.com/auth/spreadsheets',
     'https://www.googleapis.com/auth/userinfo.email'
   ]);
 });
@@ -43,7 +49,7 @@ test('none of the main project scopes follow the student page', () => {
     fs.readFileSync(path.join(__dirname, '..', 'src', 'appsscript.json'), 'utf8'));
   const leaked = main.oauthScopes.filter(
     (s) => manifest.oauthScopes.includes(s) &&
-           !s.endsWith('userinfo.email') && !s.includes('spreadsheets.readonly'));
+           !s.endsWith('userinfo.email') && !s.includes('auth/spreadsheets'));
   assert.deepStrictEqual(leaked, []);
 
   for (const scope of ['gmail.readonly', 'script.send_mail',
