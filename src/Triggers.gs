@@ -25,19 +25,43 @@
  * a send that does not follow an activation can only ever repeat what the last
  * one said. EXPORT_SKIP_UNCHANGED keeps the hours where nothing moved from
  * filling ExportHistory with identical rows.
+ *
+ * The badge feed is NOT in here. It arrives once a day and has nothing to do
+ * with why this runs hourly -- see BADGE_FEED_HOURS.
  */
 var PIPELINE_EVERY_HOURS = 1;
 
+/**
+ * When to look for the card office's file. TSC sends it daily at 08:30.
+ *
+ * Twice, not once. A single attempt has no retry: one transient Gmail failure
+ * would cost a whole day of new cards, and checkBadgeFeedFreshness would not
+ * notice — at BADGE_FEED_MAX_AGE_HOURS of 36 a one-day miss is still inside
+ * the window. The afternoon run also picks up a corrected resend the same day.
+ *
+ * Twice rather than hourly because the search is pointless 22 hours out of 24,
+ * and because a message that keeps failing its checks is retried on every run:
+ * hourly, one bad file writes 24 identical complaints a day into InboxFiles.
+ */
+var BADGE_FEED_HOURS = [9, 14];
+
 /** Read-only jobs, in working hours so a person is there to read them. */
 var DAILY_JOBS = [
-  { handler: 'runDataQualityScan',      hour: 7 },
+  // After the 09:00 feed, so it alarms the same morning the file fails to
+  // arrive rather than scanning yesterday's state.
   { handler: 'checkBadgeFeedFreshness', hour: 10 },
+  // After the feed AND after an hourly activation, so PAID_NO_BADGE counts
+  // students who really have no card rather than students whose card landed
+  // an hour ago. At 07:00 it was measuring the night before.
+  { handler: 'runDataQualityScan',      hour: 11 },
   // Alarms when the opt-in grace period has ended and the reset has not been
   // run. It never acts -- runOptInReset() is typed by a person with the row
   // count in their hand. Without this the failure is pure silence: the grace
   // simply never ends, last year's opt-ins keep riding, and nothing reports a
   // problem.
-  { handler: 'checkOptInReset',         hour: 11 }
+  // An hour clear of the scan, so two unrelated alerts do not arrive as one
+  // blob that gets skimmed as a single thing.
+  { handler: 'checkOptInReset',         hour: 12 }
 ];
 
 /**
@@ -71,7 +95,8 @@ var WEEKLY_INGEST = [
  * removable. An orphaned two-hourly sendExport would go on transmitting beside
  * the pipeline forever, with nothing in this project able to stop it.
  */
-var MANAGED_HANDLERS = ['runPipeline', 'runScheduledIngest', 'sendExport']
+var MANAGED_HANDLERS = ['runPipeline', 'runScheduledIngest', 'sendExport',
+                        'runBadgeFeedIngest']
   .concat(DAILY_JOBS.map(function (j) { return j.handler; }));
 
 /**
@@ -103,7 +128,6 @@ function runPipeline() {
 
   var failed = false;
   try {
-    step('badge feed', runBadgeFeedIngest, false);
     step('badge write-through', pipelineWriteThrough_, false);
     step('activation', runActivation, true);
     step('export', pipelineExport_, false);
@@ -205,6 +229,9 @@ function installTriggers() {
   DAILY_JOBS.forEach(function (j) {
     ScriptApp.newTrigger(j.handler).timeBased().atHour(j.hour).everyDays(1).create();
   });
+  BADGE_FEED_HOURS.forEach(function (h) {
+    ScriptApp.newTrigger('runBadgeFeedIngest').timeBased().atHour(h).everyDays(1).create();
+  });
   WEEKLY_INGEST.forEach(function (w) {
     ScriptApp.newTrigger('runScheduledIngest').timeBased()
       .onWeekDay(ScriptApp.WeekDay[w.day]).atHour(w.hour).create();
@@ -213,7 +240,8 @@ function installTriggers() {
   var who = String(Session.getEffectiveUser().getEmail() || 'unknown');
   var lines = ['Triggers installed as ' + who + ' (they run as this account).',
                '  runPipeline every ' + PIPELINE_EVERY_HOURS + ' hour(s) ' +
-               '(badge feed -> write-through -> activation -> build/send)'];
+               '(write-through -> activation -> build/send)'];
+  lines.push('  runBadgeFeedIngest at ' + BADGE_FEED_HOURS.join(' and '));
   DAILY_JOBS.forEach(function (j) { lines.push('  ' + j.handler + ' at ' + j.hour); });
   WEEKLY_INGEST.forEach(function (w) {
     lines.push('  runScheduledIngest ' + w.day + ' at ' + w.hour);

@@ -13,7 +13,7 @@ const { loadScope, defaultStubs } = require('./_harness');
 
 const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Triggers.gs'];
 const EXPOSE = ['MANAGED_HANDLERS', 'WEEKLY_INGEST', 'PIPELINE_EVERY_HOURS',
-                'DAILY_JOBS', 'installTriggers'];
+                'BADGE_FEED_HOURS', 'DAILY_JOBS', 'installTriggers'];
 
 function withScriptApp() {
   const created = [];
@@ -101,4 +101,34 @@ test('the ingest trigger never points straight at runIngest', () => {
   // forcing or capping itself.
   assert.ok(!created.includes('runIngest'),
     'schedule runScheduledIngest, which calls runIngest() with no arguments');
+});
+
+test('the badge feed runs twice a day, not hourly and not once', () => {
+  const { S, created } = withScriptApp();
+  // TSC sends at 08:30. Hourly makes 22 pointless Gmail searches a day and,
+  // because failed messages are retried every run, writes 24 identical
+  // complaints into InboxFiles for one bad file. Once has no retry at all, and
+  // BADGE_FEED_MAX_AGE_HOURS of 36 means a single missed day does not alarm.
+  assert.deepStrictEqual(S.BADGE_FEED_HOURS, [9, 14]);
+  S.installTriggers();
+  assert.strictEqual(created.filter((h) => h === 'runBadgeFeedIngest').length, 2);
+});
+
+test('the feed is off the hourly pipeline but still owned', () => {
+  const { S } = withScriptApp();
+  // It has nothing to do with why the pipeline is hourly — that is activation,
+  // for counter payments. It was only ever carried along.
+  assert.ok(S.MANAGED_HANDLERS.includes('runBadgeFeedIngest'),
+    'scheduled separately still means removable');
+});
+
+test('the scan runs after the feed, not before it', () => {
+  const { S } = withScriptApp();
+  const hourOf = (h) => S.DAILY_JOBS.filter((j) => j.handler === h)[0].hour;
+  // At 07:00 the scan measured the night before, so PAID_NO_BADGE counted
+  // students whose card was about to arrive at 09:00.
+  assert.ok(hourOf('runDataQualityScan') > Math.min(...S.BADGE_FEED_HOURS));
+  assert.ok(hourOf('checkBadgeFeedFreshness') > Math.min(...S.BADGE_FEED_HOURS));
+  // Two unrelated alerts an hour apart, not one blob at 11:00.
+  assert.notStrictEqual(hourOf('checkOptInReset'), hourOf('runDataQualityScan'));
 });
