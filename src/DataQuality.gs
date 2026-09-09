@@ -24,6 +24,7 @@ var DQ_ISSUES = {
   STATUS_HOLDS_CAMPUS: 'STATUS_HOLDS_CAMPUS',
   BADGE_IN_ENROLTYPE:  'BADGE_IN_ENROLTYPE',
   IMPLAUSIBLE_BADGE:   'IMPLAUSIBLE_BADGE',
+  SHORT_BADGE:         'SHORT_BADGE',
   DUPLICATE_BADGE:     'DUPLICATE_BADGE',
   PAID_NO_BADGE:       'PAID_NO_BADGE',
   SLBUS_ON_NON_TBAY:   'SLBUS_ON_NON_TBAY',
@@ -146,6 +147,15 @@ function scanRows_(rows, cfg) {
         add(id, DQ_ISSUES.IMPLAUSIBLE_BADGE, 'block',
           where + ': badge "' + badge + '" is not ' + cfg.MIN_BADGE_DIGITS + '-' +
           cfg.MAX_BADGE_DIGITS + ' digits and would be rejected by the export');
+      } else if (String(badge).length < (cfg.SHORT_BADGE_DIGITS || 5)) {
+        // Not refused — MIN_BADGE_DIGITS accepts these because the card office
+        // really does issue them. Reported because a 2-digit value sitting
+        // among five-digit ones is also what a stripped leading zero looks
+        // like, and the two are indistinguishable from the value alone.
+        add(id, DQ_ISSUES.SHORT_BADGE, 'warn',
+          where + ': badge "' + badge + '" is only ' + String(badge).length +
+          ' digits. Accepted, but confirm with the card office that it is not ' +
+          'a longer number with its leading zeros stripped.');
       } else if (seenBadge[badge]) {
         add(id, DQ_ISSUES.DUPLICATE_BADGE, 'block',
           where + ': badge ' + badge + ' is also on row ' + seenBadge[badge] +

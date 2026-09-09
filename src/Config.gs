@@ -520,8 +520,25 @@ var CONFIG_DEFAULTS_ = {
   // Below this many matchable feed rows the orphan check is skipped: on a
   // five-row test file one genuine orphan is 20% and would block for nothing.
   MIN_ORPHAN_SAMPLE: 20,
-  MIN_BADGE_DIGITS: 4,
+  // The FORMAT guard: digits only, and a sane length. Its real job is catching
+  // a cell holding words -- the legacy export accepted anything truthy and
+  // would happily ship '2922Opt-in' to Transit as a credential.
+  //
+  // The floor is 2 because TSC genuinely sends short card numbers (21, 199,
+  // 433, 575 alongside the usual five digits). Raising it back would refuse
+  // real cards.
+  //
+  // Short badges are still REPORTED, as SHORT_BADGE in the data-quality scan.
+  // A run of 2- and 3-digit values among five-digit ones is also exactly what
+  // stripped leading zeros look like (00021 -> 21), and that would be a wrong
+  // card number rather than a short one. Accepting them silently is how such a
+  // thing goes unnoticed for a year.
+  MIN_BADGE_DIGITS: 2,
   MAX_BADGE_DIGITS: 10,
+
+  // Below this many digits a badge is unusual enough to report, without being
+  // refused. Purely an eyebrow: nothing keys off it but the scan.
+  SHORT_BADGE_DIGITS: 5,
 
   // --- Staff web app ------------------------------------------------------
   // An Apps Script web app deployed with domain access is reachable by EVERY

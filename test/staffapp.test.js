@@ -187,10 +187,24 @@ test('the replacement count carries forward from the master cell', () => {
 
 test('a mis-keyed badge is refused before anything is written', () => {
   const S = load();
+  // The guard is about FORMAT, not length: the legacy export accepted anything
+  // truthy and would ship '2922Opt-in' to Transit as a credential. Asserted
+  // without naming the bounds, which move when the card office issues a length
+  // we have not seen — the digits-only half is the part that must not move.
   assert.throws(
     () => S.validateBadgeAssignment_('500', 'Opt-in', rows(S, [r('500')]), S.CONFIG_()),
-    /is not 4-10 digits/
+    /digits/
   );
+  // Not a spacing test: normaliseScannedBadge_ strips those on purpose, so a
+  // reader emitting "47 338" is cleaned to 47338 rather than refused.
+});
+
+test('a genuinely short card number from the card office is accepted', () => {
+  const S = load();
+  // TSC issues these: 21, 199, 433, 575 alongside the usual five digits.
+  // Refusing them kept four real students off the bus.
+  assert.doesNotThrow(
+    () => S.validateBadgeAssignment_('500', '21', rows(S, [r('500')]), S.CONFIG_()));
 });
 
 test('assigning to a student who is not in the master is refused', () => {

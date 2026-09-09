@@ -248,3 +248,27 @@ test('every campus that is not Thunder Bay stays off the allowlist', () => {
   const riding = cfg.KNOWN_CAMPUSES.filter((c) => cfg.EXPORT_CAMPUSES.includes(c));
   assert.deepStrictEqual(riding, ['TBAY']);
 });
+
+test('a short card number is accepted but still reported', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['isPlausibleBadgeId_']));
+  const cfg = S.CONFIG_();
+  // TSC issues 21, 199, 433 and 575 alongside the usual five digits, so these
+  // are real cards and refusing them kept four students off the bus. But a
+  // 2-digit value among five-digit ones is also exactly what a stripped
+  // leading zero looks like (00021 -> 21), and nothing in the value itself
+  // tells those apart. Accepted, and kept visible.
+  assert.ok(S.isPlausibleBadgeId_('21', cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS),
+    'a real short card must not be refused');
+  assert.ok(!S.isPlausibleBadgeId_('Opt-in', cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS),
+    'the digits-only half of the guard does not move');
+
+  const issues = S.scanRows_(
+    S.readObjects_(fakeSheet('m', [MASTER_HEADERS,
+      ['500', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '21']
+    ]), []).rows, cfg);
+
+  const short = issues.filter((i) => i.Issue === 'SHORT_BADGE');
+  assert.strictEqual(short.length, 1);
+  assert.strictEqual(short[0].Severity, 'warn', 'reported, not blocking');
+  assert.match(short[0].Detail, /leading zeros/);
+});
