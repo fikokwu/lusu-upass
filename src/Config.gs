@@ -294,6 +294,18 @@ var CONFIG_DEFAULTS_ = {
   // it existed in the master and in this config and was used nowhere, so the
   // count staff were being asked about was not being kept anywhere.
   COL_REPLACEMENTS: 'Replacements',
+
+  // The vocabulary that column actually holds. It is a DATA VALIDATION LIST in
+  // the sheet -- NA, RP 1, RP 2, RP 3 -- and setValue() is not blocked by
+  // validation, so writing a bare 2 into it succeeds, leaves the cell holding
+  // an out-of-list value, and reports nothing anywhere. The read path only
+  // survived because parseMoney_('RP 2') strips the prefix and returns 2.
+  //
+  // Here rather than hardcoded in the writer, so a change to the sheet's
+  // vocabulary is a settings edit rather than a push.
+  REPLACEMENTS_PREFIX: 'RP ',
+  REPLACEMENTS_ZERO_TEXT: 'NA',
+
   COL_BADGE_ID: 'UPASSID',
   COL_ACTIVE: 'Active',                          // appended at cutover
   COL_ACTIVATED_AT: 'ActivatedAt',               // appended at cutover

@@ -216,6 +216,27 @@ function validateBadgeAssignment_(studentId, badgeId, rows, cfg) {
   };
 }
 
+/**
+ * Render the replacement count in the vocabulary the column actually uses. Pure.
+ *
+ * That column is a validation list -- NA, RP 1, RP 2, RP 3 -- and setValue()
+ * ignores validation, so the previous bare integer wrote 2 over 'RP 1' and 1
+ * over 'NA' and left the cell out-of-list with nothing reporting it.
+ *
+ * Counts past the list's RP 3 still render as 'RP 4'. Capping at 3 would
+ * under-report a replacement that genuinely happened, and the count is the
+ * whole point of the column; an out-of-list value is at least visible and
+ * prompts somebody to extend the dropdown.
+ *
+ * parseMoney_ reads every one of these back to the same number, which is what
+ * the count carrying forward depends on.
+ */
+function formatReplacements_(count, cfg) {
+  var n = Number(count) || 0;
+  if (n <= 0) return (cfg && cfg.REPLACEMENTS_ZERO_TEXT) || 'NA';
+  return ((cfg && cfg.REPLACEMENTS_PREFIX) || 'RP ') + n;
+}
+
 // --- Server endpoints called by the page ----------------------------------
 
 /** Header state: who am I, is the interlock on, what did the last export do. */
@@ -408,11 +429,20 @@ function staffAssignBadge(studentId, badgeId) {
     // refusing at the counter over a bookkeeping figure.
     var replacementsCol = read.map[normalize_(cfg.COL_REPLACEMENTS)];
     if (plan.isReplacement && replacementsCol) {
-      master.getRange(plan.row, replacementsCol).setValue(plan.replacements);
+      // In the column's own vocabulary, not as a bare number. See
+      // formatReplacements_: this cell is a validation list and setValue()
+      // does not respect it.
+      master.getRange(plan.row, replacementsCol)
+        .setValue(formatReplacements_(plan.replacements, cfg));
     } else if (plan.isReplacement) {
-      plan.replacementsWarning = 'No "' + cfg.COL_REPLACEMENTS + '" column in ' +
-        cfg.MASTER_SHEET_NAME + ', so the replacement count was not updated. ' +
-        'The BadgeAssignments tab still records it.';
+      // Onto scanNotes, which the page already renders. This used to be set on
+      // its own key that nothing read, so the one case it exists to report --
+      // the count silently not being kept -- was invisible at the counter.
+      plan.scanNotes = (plan.scanNotes || []).concat([
+        'assigned the card, but there is no "' + cfg.COL_REPLACEMENTS + '" column in ' +
+        cfg.MASTER_SHEET_NAME + ', so the replacement count was not updated ' +
+        '(the ' + BADGE_ASSIGNMENTS + ' tab still records it)'
+      ]);
     }
 
     // Two records, deliberately. AuditLog is "who did what", read when

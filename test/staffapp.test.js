@@ -185,6 +185,43 @@ test('the replacement count carries forward from the master cell', () => {
   assert.strictEqual(plan.replacements, 3);
 });
 
+test('the count carries forward from what the sheet ACTUALLY holds', () => {
+  const S = load();
+  // The live column is a validation list: NA, RP 1, RP 2, RP 3. A bare '2' is
+  // what the old code wrote into it, not what staff select.
+  const from = (cell) => S.validateBadgeAssignment_(
+    '500', '42286', rows(S, [r('500', { badge: '35519', replacements: cell })]),
+    S.CONFIG_()).replacements;
+
+  assert.strictEqual(from('RP 2'), 3);
+  assert.strictEqual(from('NA'), 1, 'NA means none yet, so this is the first');
+  assert.strictEqual(from(''), 1);
+});
+
+test('the replacement count is written in the column\'s own vocabulary', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['formatReplacements_']));
+  const cfg = S.CONFIG_();
+  // setValue() ignores data validation, so a bare number lands out-of-list and
+  // nothing reports it — 'RP 1' silently became 2.
+  assert.strictEqual(S.formatReplacements_(0, cfg), 'NA');
+  assert.strictEqual(S.formatReplacements_(1, cfg), 'RP 1');
+  assert.strictEqual(S.formatReplacements_(3, cfg), 'RP 3');
+  // Past the dropdown deliberately. Capping at 3 would under-report a
+  // replacement that really happened, and the count is the point of the column.
+  assert.strictEqual(S.formatReplacements_(4, cfg), 'RP 4');
+});
+
+test('what we write is what the count reads back as', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['formatReplacements_', 'parseMoney_']));
+  const cfg = S.CONFIG_();
+  // The property the whole carry-forward depends on: validateBadgeAssignment_
+  // parses the cell it finds, and the cell it finds is one we wrote.
+  for (let n = 0; n <= 4; n++) {
+    assert.strictEqual(S.parseMoney_(S.formatReplacements_(n, cfg)), n,
+      'round trip broken at ' + n);
+  }
+});
+
 test('a mis-keyed badge is refused before anything is written', () => {
   const S = load();
   // The guard is about FORMAT, not length: the legacy export accepted anything
