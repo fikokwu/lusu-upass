@@ -712,6 +712,19 @@ function runBadgeWriteThrough(options) {
       (plan.rejected.length ? ', ' + plan.rejected.length +
         ' implausible badge(s) refused' : '');
 
+    // NAMED, not just counted. These come from the card office feed, so they
+    // are not the same rows DataQuality reports as IMPLAUSIBLE_BADGE — that
+    // scan reads the master's own column. A count with no values is a problem
+    // nobody can go and fix.
+    if (plan.rejected.length) {
+      shape += '\n  refused (kept out of ' + cfg.COL_BADGE_ID + ', ' +
+        cfg.MIN_BADGE_DIGITS + '-' + cfg.MAX_BADGE_DIGITS + ' digits required): ' +
+        plan.rejected.slice(0, 20).map(function (r) {
+          return r.studentId + ' -> "' + r.badgeId + '"';
+        }).join(', ') +
+        (plan.rejected.length > 20 ? ', and ' + (plan.rejected.length - 20) + ' more' : '');
+    }
+
     if (!opts.apply) {
       var preview = 'Badge write-through PREVIEW (master untouched) — ' + shape +
         '.\n  Nothing is written. To apply, run ' +
