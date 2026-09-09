@@ -599,10 +599,16 @@ var CONFIG_DEFAULTS_ = {
   OPTIN_RESET_MONTH: 9,
   OPTIN_RESET_DAY: 15,
 
-  // What a cleared opt-in cell is set to. Written as text in the master's own
-  // currency format rather than the number 0, so the column stays uniform and
-  // parseMoney_ reads it the same way as every other cell.
-  OPTIN_RESET_VALUE: 'CA$0.00',
+  // What a cleared opt-in cell is set to.
+  //
+  // A NUMBER, not the string 'CA$0.00'. That column is CURRENCY-TYPED in the
+  // sheet: a text cell reading 'CA$0.00' shows "This value does not match the
+  // column type currency" and sits there flagged, however right it looks. The
+  // number carries no format of its own and the column renders it.
+  //
+  // Safe on every read path: parseMoney_ takes a number as itself before it
+  // does any string work, so nothing has to know which one it is looking at.
+  OPTIN_RESET_VALUE: 0,
 
   // Identifies the opt-in marker inside EnrolType. Deliberately does NOT match
   // 'Opt-Out Fee Refunded', which lives in the same column and records a refund

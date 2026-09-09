@@ -95,7 +95,10 @@ function validateOptIn_(studentId, amount, method, rows, cfg) {
   return {
     row: target._row, studentId: id, value: value,
     feeFrom: feeFrom,
-    feeTo: formatMoney_(value, cfg.OPTIN_CURRENCY_PREFIX),
+    // The NUMBER, not a formatted string. The column is currency-typed, so
+    // writing 'CA$316.00' into it lands a text cell that Sheets marks invalid.
+    // Formatting is the column's job; ours is the amount.
+    feeTo: value,
     markerFrom: markerFrom,
     markerTo: markerTo,
     wasOptedOut: enrolMatches_(markerFrom, cfg.ENROL_OPTED_OUT),
@@ -260,7 +263,8 @@ function staffRecordOptIn(studentId, amount, method, reference, note) {
 
     appendRows_('AuditLog', ['Timestamp', 'User', 'Action', 'StudentID', 'Detail'], [{
       Timestamp: now, User: email, Action: 'OPT_IN', StudentID: plan.studentId,
-      Detail: 'row ' + plan.row + ': fee "' + plan.feeFrom + '" -> "' + plan.feeTo +
+      Detail: 'row ' + plan.row + ': fee "' + plan.feeFrom + '" -> "' +
+        formatMoney_(plan.feeTo, cfg.OPTIN_CURRENCY_PREFIX) +
         '" by ' + String(method).trim() + ' (' + year + '-' + String(year + 1).slice(2) + ')' +
         (plan.wasOptedOut ? '. Opt-out lifted: "' + plan.markerFrom + '" -> "' +
           plan.markerTo + '"' : '')
@@ -320,7 +324,8 @@ function staffRecordOptOut(studentId, reason, amount, note) {
     appendRows_('AuditLog', ['Timestamp', 'User', 'Action', 'StudentID', 'Detail'], [{
       Timestamp: now, User: email, Action: 'OPT_OUT', StudentID: plan.studentId,
       Detail: 'row ' + plan.row + ': ' +
-        (plan.clearsFee ? 'fee "' + plan.feeFrom + '" -> "' + plan.feeTo + '"; ' : '') +
+        (plan.clearsFee ? 'fee "' + plan.feeFrom + '" -> "' +
+          formatMoney_(plan.feeTo, cfg.OPTIN_CURRENCY_PREFIX) + '"; ' : '') +
         (plan.onLevy ? 'tuition levy left alone (registrar owns SLBUS); ' : '') +
         'EnrolType "' + plan.markerFrom + '" -> "' + plan.markerTo + '". ' +
         'Reason: ' + String(reason).trim()

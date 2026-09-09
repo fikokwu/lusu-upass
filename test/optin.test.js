@@ -19,7 +19,7 @@ const EXPOSE = [
   'validateOptIn_', 'validateOptOut_', 'hasOptInMarker_', 'formatMoney_',
   'currentYearOptInIds_', 'activationDecision_',
   'enrolMatches_', 'stripEnrolValues_', 'deriveEnrolType_', 'enrolTokens_', 'normaliseEnrolSpelling_',
-  'readObjects_', 'CONFIG_', 'field_'
+  'readObjects_', 'CONFIG_', 'field_', 'parseMoney_', 'isNonZeroFee_'
 ];
 const load = () => loadScope(FILES, EXPOSE);
 
@@ -49,15 +49,43 @@ test('recording an opt-in makes the activation rule say active', () => {
   assert.deepStrictEqual(after.reasons, []);
 });
 
-test('the amount is written in one format, whatever was typed', () => {
+test('the amount is written as a number, whatever was typed', () => {
   const S = load();
   const cfg = S.CONFIG_();
   // The live sheet holds 'CA$282.00', ' CA$ 282.00 ' and one bare '282', all
   // from hand-editing -- and ' CA$ 282.00 ' > 0 is false in raw JavaScript.
+  // Every one of them still has to land as the same thing in the cell.
+  //
+  // A NUMBER, because that column is currency-typed: a text cell reading
+  // 'CA$316.00' is flagged "does not match the column type currency" and sits
+  // there invalid however right it looks. Formatting belongs to the column.
   ['316', '$316', 'CA$316.00', ' CA$ 316.00 ', 316].forEach((typed) => {
     const p = S.validateOptIn_('500', typed, 'cash', rows(S, [row('500')]), cfg);
-    assert.strictEqual(p.feeTo, 'CA$316.00', `typed as ${JSON.stringify(typed)}`);
+    assert.strictEqual(p.feeTo, 316, `typed as ${JSON.stringify(typed)}`);
+    assert.strictEqual(typeof p.feeTo, 'number');
   });
+});
+
+test('a cleared fee is a number too, not the text CA$0.00', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // Same column, same rule. The reset and the opt-out both write it.
+  assert.strictEqual(cfg.OPTIN_RESET_VALUE, 0);
+  assert.strictEqual(typeof cfg.OPTIN_RESET_VALUE, 'number');
+  const p = S.validateOptOut_('500', 'withdrew',
+    rows(S, [row('500', 'Opt-in', 'CA$316.00')]), cfg);
+  assert.strictEqual(p.feeTo, 0);
+});
+
+test('a number in the cell reads back the same as the text it replaces', () => {
+  const S = load();
+  // The property that makes the switch safe: parseMoney_ takes a number as
+  // itself before it does any string work, so no read path has to know which
+  // form it is looking at while the column holds both.
+  assert.strictEqual(S.parseMoney_(316), S.parseMoney_('CA$316.00'));
+  assert.strictEqual(S.parseMoney_(0), S.parseMoney_('CA$0.00'));
+  assert.strictEqual(S.isNonZeroFee_(316), true);
+  assert.strictEqual(S.isNonZeroFee_(0), false);
 });
 
 // --- the guards a cell edit does not have ---------------------------------
