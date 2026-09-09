@@ -612,3 +612,15 @@ test('an undated addition is not excused', () => {
     new Date('2026-10-01T00:00:00Z'), 45);
   assert.deepStrictEqual(Object.keys(excused), []);
 });
+
+test('the card-length message quotes the live range, not a typed-in one', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // This text said "4-10" for a day after MIN_BADGE_DIGITS dropped to 2 for the
+  // short card numbers TSC issues, so it told staff to re-read cards that were
+  // fine. It has to come from the same config the check uses.
+  const t = S.reasonText_('BADGE_NOT_PLAUSIBLE');
+  assert.match(t.action,
+    new RegExp(cfg.MIN_BADGE_DIGITS + '-' + cfg.MAX_BADGE_DIGITS + ' digits'));
+  assert.doesNotMatch(t.action, /%s/, 'the placeholder must be substituted');
+});

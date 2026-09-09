@@ -75,7 +75,11 @@ var REASON_TEXT_ = {
   },
   BADGE_NOT_PLAUSIBLE: {
     label: 'Card number looks wrong',
-    action: 'The card number on file is not 4-10 digits, so Transit would reject it. ' +
+    // %s is the live range from config, not a number typed in here. This text
+    // said "4-10" for a day after MIN_BADGE_DIGITS dropped to 2 for the short
+    // card numbers TSC issues, so it was telling staff to re-read cards that
+    // were fine.
+    action: 'The card number on file is not %s digits, so Transit would reject it. ' +
             'Re-read the number from the physical card.'
   },
   CAMPUS_BLANK: {
@@ -129,10 +133,13 @@ var REASON_TEXT_ = {
 function reasonText_(code) {
   var key = String(code == null ? '' : code);
   var t = REASON_TEXT_[key];
+  var cfg = CONFIG_();
   return {
     code: key,
     label: t ? t.label : key,
-    action: t ? t.action : 'No guidance recorded for this code yet.'
+    action: t
+      ? t.action.replace('%s', cfg.MIN_BADGE_DIGITS + '-' + cfg.MAX_BADGE_DIGITS)
+      : 'No guidance recorded for this code yet.'
   };
 }
 

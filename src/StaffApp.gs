@@ -399,9 +399,10 @@ function staffLookup(query) {
 /**
  * Record a badge against a student.
  *
- * BLOCKED until Phase 5. assertWritable_ throws while the legacy script is
- * still the thing PIM reads, and the page shows that error rather than
- * pretending the assignment landed.
+ * WRITES THE LIVE MASTER. This was blocked until Phase 5, and Phase 5 has
+ * happened: MASTER_WRITE_ENABLED is true and WRITE_TARGET_SPREADSHEET_ID names
+ * the live U-Pass List, so assertWritable_ passes and the card lands. It
+ * reaches Transit at the next hourly pipeline run.
  */
 function staffAssignBadge(studentId, badgeId) {
   var email = currentStaff_();
