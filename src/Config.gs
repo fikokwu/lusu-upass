@@ -608,6 +608,21 @@ var CONFIG_DEFAULTS_ = {
   // computeIngestPlan_. So this advice follows the registrar as soon as it has
   // an opinion, which is the right way round: the counter is guessing until
   // the file arrives.
+  // A payment that goes on the student's TUITION, not into our till.
+  //
+  // It is the registrar's levy by another route, so it is recorded in SLBUS and
+  // the enrolment type is the derived 'Auto Enrolled' rather than 'Opt-in'.
+  // Every other method is money we took at the counter and belongs in
+  // Optin Fee, which the registrar has never heard of.
+  //
+  // Writing SLBUS from here is the ONE exception to "the registrar owns that
+  // column", and it is a bridge rather than a claim: the charge posts to
+  // Colleague, so the weekly file returns the same value and the ingest simply
+  // confirms it. If it ever stops posting, the ingest zeroes SLBUS and
+  // deriveEnrolType_ flips the row to 'Not Enrolled' -- the student drops off
+  // quietly, so a change to how these charges post is a change to this.
+  OPTIN_TUITION_METHODS: ['student account'],
+
   OPTIN_REQUIRED_STATUSES: ['P'],
   OPTIN_REQUIRED_LEVELS: ['GR'],
 

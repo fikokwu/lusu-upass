@@ -75,8 +75,18 @@ function validateOptIn_(studentId, amount, method, rows, cfg) {
   });
   if (!target) throw new Error('Student ' + id + ' is not in the master list.');
 
-  var feeFrom = String(field_(target, cfg.COL_OPTIN_FEE) == null
-    ? '' : field_(target, cfg.COL_OPTIN_FEE)).trim();
+  // Paid onto the student's TUITION rather than into our till: that is the
+  // registrar's levy arriving by another route, so it goes in SLBUS and the
+  // enrolment type is the derived 'Auto Enrolled'. Recording it as an Optin Fee
+  // would double-count the same money in two columns once the weekly file
+  // returns the charge.
+  var onTuition = (cfg.OPTIN_TUITION_METHODS || []).some(function (m) {
+    return normalize_(m) === normalize_(method);
+  });
+
+  var feeColumn = onTuition ? cfg.COL_SLBUS : cfg.COL_OPTIN_FEE;
+  var feeFrom = String(field_(target, feeColumn) == null
+    ? '' : field_(target, feeColumn)).trim();
   var markerFrom = String(field_(target, cfg.COL_ENROL_TYPE) == null
     ? '' : field_(target, cfg.COL_ENROL_TYPE)).trim();
 
@@ -90,7 +100,7 @@ function validateOptIn_(studentId, amount, method, rows, cfg) {
   // the REGISTRAR'S — it means SLBUS is non-zero — and it is read straight off
   // SLBUS wherever it is needed, which is more reliable than a token in a cell
   // a human can edit.
-  var markerTo = cfg.OPTIN_MARKER_TEXT;
+  var markerTo = onTuition ? cfg.ENROL_AUTO_TEXT : cfg.OPTIN_MARKER_TEXT;
 
   return {
     row: target._row, studentId: id, value: value,
@@ -98,6 +108,10 @@ function validateOptIn_(studentId, amount, method, rows, cfg) {
     // The NUMBER, not a formatted string. The column is currency-typed, so
     // writing 'CA$316.00' into it lands a text cell that Sheets marks invalid.
     // Formatting is the column's job; ours is the amount.
+    onTuition: onTuition,
+    // Which COLUMN the amount lands in. Optin Fee is ours; SLBUS is the
+    // registrar's and only a tuition charge belongs there.
+    feeColumn: feeColumn,
     feeTo: value,
     markerFrom: markerFrom,
     markerTo: markerTo,
@@ -143,8 +157,11 @@ function validateOptOut_(studentId, reason, rows, cfg) {
   });
   if (!target) throw new Error('Student ' + id + ' is not in the master list.');
 
-  var feeFrom = String(field_(target, cfg.COL_OPTIN_FEE) == null
-    ? '' : field_(target, cfg.COL_OPTIN_FEE)).trim();
+  // An opt-out only ever clears the fee WE own. SLBUS belongs to the
+  // registrar and is never written from the counter.
+  var feeColumn = cfg.COL_OPTIN_FEE;
+  var feeFrom = String(field_(target, feeColumn) == null
+    ? '' : field_(target, feeColumn)).trim();
   var markerFrom = String(field_(target, cfg.COL_ENROL_TYPE) == null
     ? '' : field_(target, cfg.COL_ENROL_TYPE)).trim();
   var onLevy = isNonZeroFee_(field_(target, cfg.COL_SLBUS));
@@ -232,8 +249,11 @@ function staffRecordOptIn(studentId, amount, method, reference, note) {
 
   return withLock_(function () {
     var master = getMasterSheet_();
+    // SLBUS is in the list because a tuition payment writes it — see
+    // OPTIN_TUITION_METHODS. Bound by name so a rename fails loudly here
+    // rather than writing the amount into nothing.
     var read = readObjects_(master,
-      [cfg.COL_STUDENT_ID, cfg.COL_OPTIN_FEE, cfg.COL_ENROL_TYPE]);
+      [cfg.COL_STUDENT_ID, cfg.COL_OPTIN_FEE, cfg.COL_SLBUS, cfg.COL_ENROL_TYPE]);
     var plan = validateOptIn_(studentId, amount, method, read.rows, cfg);
 
     // THE INTERLOCK. Everything above this line is a read.
@@ -256,14 +276,14 @@ function staffRecordOptIn(studentId, amount, method, reference, note) {
     }]);
     SpreadsheetApp.flush();
 
-    master.getRange(plan.row, col_(read.map, cfg.COL_OPTIN_FEE)).setValue(plan.feeTo);
+    master.getRange(plan.row, col_(read.map, plan.feeColumn)).setValue(plan.feeTo);
     if (markerTo !== plan.markerFrom) {
       master.getRange(plan.row, col_(read.map, cfg.COL_ENROL_TYPE)).setValue(markerTo);
     }
 
     appendRows_('AuditLog', ['Timestamp', 'User', 'Action', 'StudentID', 'Detail'], [{
       Timestamp: now, User: email, Action: 'OPT_IN', StudentID: plan.studentId,
-      Detail: 'row ' + plan.row + ': fee "' + plan.feeFrom + '" -> "' +
+      Detail: 'row ' + plan.row + ': ' + plan.feeColumn + ' "' + plan.feeFrom + '" -> "' +
         formatMoney_(plan.feeTo, cfg.OPTIN_CURRENCY_PREFIX) +
         '" by ' + String(method).trim() + ' (' + year + '-' + String(year + 1).slice(2) + ')' +
         (plan.wasOptedOut ? '. Opt-out lifted: "' + plan.markerFrom + '" -> "' +
@@ -315,7 +335,7 @@ function staffRecordOptOut(studentId, reason, amount, note) {
     // SLBUS is never written. The registrar owns it and stamps it back every
     // ingest; the marker above is what actually removes the entitlement.
     if (plan.clearsFee) {
-      master.getRange(plan.row, col_(read.map, cfg.COL_OPTIN_FEE)).setValue(plan.feeTo);
+      master.getRange(plan.row, col_(read.map, plan.feeColumn)).setValue(plan.feeTo);
     }
     if (plan.markerTo !== plan.markerFrom) {
       master.getRange(plan.row, col_(read.map, cfg.COL_ENROL_TYPE)).setValue(plan.markerTo);

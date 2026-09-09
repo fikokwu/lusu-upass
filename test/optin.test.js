@@ -583,3 +583,63 @@ test('clearing an entitlement falls back to the levy, never to blank', () => {
   assert.strictEqual(S.planSetEnrolType_('Staff', '', 'CA$316.00', cfg), 'Auto Enrolled');
   assert.strictEqual(S.planSetEnrolType_('Staff', '', 'CA$0.00', cfg), 'Not Enrolled');
 });
+
+// --- paying onto tuition ---------------------------------------------------
+
+test('a student-account payment is the registrar levy, not a counter opt-in', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // It goes on their tuition, so it is SLBUS arriving by another route. Put in
+  // Optin Fee it would be double-counted the moment the weekly file returns
+  // the same charge.
+  const p = S.validateOptIn_('500', '316', 'student account',
+    rows(S, [row('500')]), cfg);
+  assert.strictEqual(p.onTuition, true);
+  assert.strictEqual(p.feeColumn, cfg.COL_SLBUS);
+  assert.strictEqual(p.markerTo, cfg.ENROL_AUTO_TEXT);
+});
+
+test('every other method is money we took, and stays in our own column', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  ['cash', 'debit', 'credit', 'cheque'].forEach((m) => {
+    const p = S.validateOptIn_('500', '316', m, rows(S, [row('500')]), cfg);
+    assert.strictEqual(p.onTuition, false, m);
+    assert.strictEqual(p.feeColumn, cfg.COL_OPTIN_FEE, m);
+    assert.strictEqual(p.markerTo, cfg.OPTIN_MARKER_TEXT, m);
+  });
+});
+
+test('Auto Enrolled is what the levy derives, so the ingest will not churn it', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // The pair has to be self-consistent: with SLBUS non-zero, deriveEnrolType_
+  // computes exactly this value, so the next ingest agrees rather than
+  // rewriting the row every week.
+  const p = S.validateOptIn_('500', '316', 'student account',
+    rows(S, [row('500')]), cfg);
+  assert.strictEqual(S.deriveEnrolType_(p.markerTo, p.feeTo, cfg), null,
+    'null means the ingest sees nothing to change');
+});
+
+test('a tuition payment still activates the student', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  const p = S.validateOptIn_('500', '316', 'student account',
+    rows(S, [row('500')]), cfg);
+  const after = S.activationDecision_(
+    rows(S, [row('500', p.markerTo, '', p.feeTo)])[0], cfg);
+  assert.strictEqual(after.active, true);
+  assert.deepStrictEqual(after.reasons, []);
+});
+
+test('an opt-out never writes SLBUS, whatever the opt-in did', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // The registrar stamps SLBUS back every ingest, so clearing it here would be
+  // reverted within the week — the marker is what removes the entitlement.
+  const p = S.validateOptOut_('500', 'approved under the policy',
+    rows(S, [row('500', 'Auto Enrolled', 'CA$0.00', 'CA$316.00')]), cfg);
+  assert.strictEqual(p.clearsFee, false);
+  assert.strictEqual(p.markerTo, cfg.ENROL_OPTED_OUT_TEXT);
+});
