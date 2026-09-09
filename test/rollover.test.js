@@ -13,10 +13,14 @@ const assert = require('node:assert');
 const { loadScope, fakeSheet, MASTER_HEADERS } = require('./_harness');
 
 const FILES = [
-  'src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Activation.gs', 'src/Rollover.gs'
+  // OptIn.gs comes along because the reset reads the opt-in marker through
+  // hasOptInMarker_, and already read the payments ledger through
+  // currentYearOptInIds_ — the dependency is not new, only now exercised.
+  'src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Activation.gs',
+  'src/OptIn.gs', 'src/Rollover.gs'
 ];
 const EXPOSE = [
-  'optInResetDue_', 'clearOptInMarker_', 'planOptInReset_',
+  'optInResetDue_', 'expiredOptInBecomes_', 'planOptInReset_',
   'readObjects_', 'CONFIG_', 'field_'
 ];
 const load = () => loadScope(FILES, EXPOSE);
@@ -66,31 +70,39 @@ test('the cutoff belongs to the academic year that is running', () => {
   assert.strictEqual(next.due, false, 'a new year starts with its grace period intact');
 });
 
-// --- what survives a clear ------------------------------------------------
+// --- what an expired opt-in becomes ---------------------------------------
 
-test('the opt-in marker is removed and the rest of the cell survives', () => {
+test('an expired opt-in falls to the levy, NEVER to blank', () => {
   const S = load();
-  const p = S.CONFIG_().OPTIN_MARKER_PATTERN;
-  assert.strictEqual(S.clearOptInMarker_('Opt-in', p), '');
-  assert.strictEqual(S.clearOptInMarker_('Optin Fee', p), '');
-  assert.strictEqual(S.clearOptInMarker_('Opt-in, Bursary', p), 'Bursary');
-  assert.strictEqual(S.clearOptInMarker_('Bursary, Opt-in', p), 'Bursary');
-  assert.strictEqual(S.clearOptInMarker_('Bursary; Opt in; Athletics', p), 'Bursary, Athletics');
+  const cfg = S.CONFIG_();
+  // The subtle one. When the cell was a list, cutting the marker out left
+  // 'Auto Enrolled' behind and the row still said something. With one value it
+  // would leave nothing — and an empty EnrolType is exactly what
+  // deriveEnrolType_ overwrites, so the NEXT INGEST would stamp 'Auto Enrolled'
+  // back and put every student whose grace just expired straight back on the
+  // bus. The reset would have undone itself by Monday, silently.
+  assert.strictEqual(S.expiredOptInBecomes_('Opt-in', 'CA$316.00', cfg), 'Auto Enrolled');
+  assert.strictEqual(S.expiredOptInBecomes_('Opt-in', 'CA$0.00', cfg), 'Not Enrolled');
+  assert.strictEqual(S.expiredOptInBecomes_('Optin Fee', 'CA$0.00', cfg), 'Not Enrolled');
 });
 
 test('a refund record is never cleared', () => {
   const S = load();
-  // 'Opt-Out Fee Refunded' lives in the same column and records a refund the
-  // student actually received. Erasing it would destroy the evidence for it.
-  const p = S.CONFIG_().OPTIN_MARKER_PATTERN;
-  assert.strictEqual(S.clearOptInMarker_('Opt-Out Fee Refunded', p), 'Opt-Out Fee Refunded');
+  const cfg = S.CONFIG_();
+  // 'Opt-Out Fee Refunded' records a refund the student actually received, and
+  // an approved opt-out is not the reset's business. Untouched even though the
+  // registrar is still charging them.
+  assert.strictEqual(
+    S.expiredOptInBecomes_('Opt-Out Fee Refunded', 'CA$316.00', cfg),
+    'Opt-Out Fee Refunded');
 });
 
 test('a blank or unrelated cell is left alone', () => {
   const S = load();
-  const p = S.CONFIG_().OPTIN_MARKER_PATTERN;
-  assert.strictEqual(S.clearOptInMarker_('', p), '');
-  assert.strictEqual(S.clearOptInMarker_('Athletics', p), 'Athletics');
+  const cfg = S.CONFIG_();
+  assert.strictEqual(S.expiredOptInBecomes_('', 'CA$0.00', cfg), '');
+  assert.strictEqual(S.expiredOptInBecomes_('Staff', 'CA$0.00', cfg), 'Staff',
+    'an entitlement is not an opt-in and the reset has no opinion about it');
 });
 
 // --- what the plan selects ------------------------------------------------
@@ -108,7 +120,10 @@ test('only rows with something to clear are planned', () => {
   assert.deepStrictEqual(plan.map((p) => p.studentId), ['500', '503']);
   assert.strictEqual(plan[0].feeFrom, 'CA$ 282.00',
     'the old value is captured verbatim -- it is the only record left');
-  assert.strictEqual(plan[0].markerTo, '');
+  // Not blank. These fixtures carry no SLBUS, so the levy says nothing is
+  // charged and the cell lands on 'Not Enrolled' — which is true of them, and
+  // is what the next ingest would compute anyway, so it holds.
+  assert.strictEqual(plan[0].markerTo, 'Not Enrolled');
 });
 
 test('a padded currency string is recognised as non-zero', () => {
@@ -187,4 +202,82 @@ test('an opt-in reversed by a later refund is not spared', () => {
       timestamp: new Date('2026-09-08T10:00:00Z') }
   ], 2026);
   assert.deepStrictEqual(Object.keys(paid), []);
+});
+
+// --- collapsing EnrolType to one value -------------------------------------
+
+const migLoad = () => loadScope(FILES, EXPOSE.concat(
+  ['planEnrolTypeMigration_', 'enrolMatches_', 'deriveEnrolType_']));
+
+/** [id, first, last, slbus, slbuo, status, campus, level, enrol, optin, repl, badge] */
+const mrow = (id, enrol, slbus, campus) =>
+  [id, 'A', 'B', slbus || 'CA$0.00', 'CA$0.00', 'F', campus === undefined ? 'TBAY' : campus,
+   'UG', enrol, '', '', '35519'];
+
+test('an approved opt-out survives the collapse, whatever else is in the cell', () => {
+  const S = migLoad();
+  const cfg = S.CONFIG_();
+  // THE one that matters. Their SLBUS is non-zero because the refund happens in
+  // tuition, so collapsing toward 'Auto Enrolled' would hand the row back to
+  // the ingest and erase the refund on the next Monday.
+  const plan = S.planEnrolTypeMigration_(
+    rows(S, [mrow('500', 'Auto Enrolled, Opt-Out Fee Refunded', 'CA$316.00')]), cfg);
+  const enrol = plan.filter((c) => c.field === cfg.COL_ENROL_TYPE);
+  assert.strictEqual(enrol.length, 1);
+  assert.strictEqual(enrol[0].to, 'Opt-Out Fee Refunded');
+});
+
+test('a counter payment beats the levy, and an entitlement beats it too', () => {
+  const S = migLoad();
+  const cfg = S.CONFIG_();
+  const to = (enrol, slbus) => {
+    const p = S.planEnrolTypeMigration_(rows(S, [mrow('500', enrol, slbus)]), cfg)
+      .filter((c) => c.field === cfg.COL_ENROL_TYPE);
+    return p.length ? p[0].to : enrol;
+  };
+  assert.strictEqual(to('Auto Enrolled, Opt-in', 'CA$316.00'), 'Opt-in');
+  assert.strictEqual(to('Auto Enrolled, Staff', 'CA$316.00'), 'Staff');
+  // Nothing a person decided: follows the levy, which is the one fact we can
+  // always recompute.
+  assert.strictEqual(to('Auto Enrol', 'CA$316.00'), 'Auto Enrolled');
+  assert.strictEqual(to('Auto Enrolled', 'CA$0.00'), 'Not Enrolled');
+});
+
+test('a HUM101 row with no campus has TBAY rescued into the campus column', () => {
+  const S = migLoad();
+  const cfg = S.CONFIG_();
+  // The token has been standing in for a campus. Once the cell holds one value
+  // an opted-out HUM101 student would fall to CAMPUS_BLANK, so the fact moves
+  // to the column that owns it before the collapse.
+  const plan = S.planEnrolTypeMigration_(
+    rows(S, [mrow('500', 'HUM101, Opt-Out Fee Refunded', 'CA$0.00', '')]), cfg);
+
+  const camp = plan.filter((c) => c.field === cfg.COL_CAMPUS);
+  assert.strictEqual(camp.length, 1);
+  assert.strictEqual(camp[0].to, 'TBAY');
+  // And the enrolment type still collapses to the opt-out.
+  assert.strictEqual(
+    plan.filter((c) => c.field === cfg.COL_ENROL_TYPE)[0].to, 'Opt-Out Fee Refunded');
+});
+
+test('a recorded campus is never overwritten by an implied one', () => {
+  const S = migLoad();
+  const cfg = S.CONFIG_();
+  // HUM101 and ORIL is a contradiction that ENROL_CAMPUS_CONFLICT reports for a
+  // human. Quietly resolving it in favour of Thunder Bay would put an Orillia
+  // student on a Thunder Bay bus on the strength of a data-entry error.
+  const plan = S.planEnrolTypeMigration_(
+    rows(S, [mrow('500', 'HUM101', 'CA$0.00', 'ORIL')]), cfg);
+  assert.deepStrictEqual(plan.filter((c) => c.field === cfg.COL_CAMPUS), []);
+});
+
+test('a cell that is already one value is left alone', () => {
+  const S = migLoad();
+  const cfg = S.CONFIG_();
+  // Rows touched at the counter migrate themselves, so the plan must not churn
+  // ten thousand cells that already say what we want.
+  assert.deepStrictEqual(
+    S.planEnrolTypeMigration_(rows(S, [mrow('500', 'Opt-in', 'CA$0.00')]), cfg), []);
+  assert.deepStrictEqual(
+    S.planEnrolTypeMigration_(rows(S, [mrow('501', 'Auto Enrolled', 'CA$316.00')]), cfg), []);
 });

@@ -60,31 +60,28 @@ function optInResetDue_(today, cfg) {
 }
 
 /**
- * Strip the opt-in marker from an EnrolType cell, leaving anything else. Pure.
+ * What an expired opt-in becomes. Pure.
  *
- * The cell is not ours alone — it carries other tokens, and 'Opt-Out Fee
- * Refunded' lives there too and must survive untouched, since it records a
- * refund rather than an entitlement. So the marker is removed rather than the
- * cell being blanked, and the leftover separators are tidied so a cell does
- * not end up reading ', , Something'.
+ * NEVER BLANK, and that is the whole subtlety. When the cell was a list this
+ * cut the marker out and left 'Auto Enrolled' behind, so the row still said
+ * something. With one value per student, cutting the marker out leaves nothing
+ * — and an empty EnrolType is exactly what deriveEnrolType_ overwrites, so the
+ * next ingest would stamp 'Auto Enrolled' back onto every student whose grace
+ * period had just expired and put them straight back on the bus. The reset
+ * would have undone itself by Monday, silently.
+ *
+ * So it falls to what the levy says: 'Auto Enrolled' for a student the
+ * registrar charges, 'Not Enrolled' for one they do not. Which is the truth
+ * about them once their opt-in has expired, and is stable under the next
+ * ingest because it is what that ingest would compute anyway.
+ *
+ * A cell that is not an opt-in at all is returned untouched — an approved
+ * opt-out is not the reset's business.
  */
-function clearOptInMarker_(text, pattern) {
-  var s = String(text == null ? '' : text);
-  if (!s.trim() || !pattern) return s.trim();
-
-  var re;
-  try {
-    re = new RegExp(pattern, 'gi');
-  } catch (e) {
-    throw new Error('OPTIN_MARKER_PATTERN is not a valid regular expression: "' +
-      pattern + '" (' + e.message + ').');
-  }
-
-  return s.replace(re, '')
-    .replace(/\s*[,;/|]\s*[,;/|]\s*/g, ', ')   // collapse separators left adjacent
-    .replace(/^[\s,;/|-]+|[\s,;/|-]+$/g, '')   // and any left dangling at the ends
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+function expiredOptInBecomes_(text, slbus, cfg) {
+  var s = String(text == null ? '' : text).trim();
+  if (!hasOptInMarker_(s, cfg.OPTIN_MARKER_PATTERN)) return s;
+  return deriveEnrolType_('', slbus, cfg) || cfg.ENROL_NOT_ENROLLED_TEXT;
 }
 
 /**
@@ -113,7 +110,7 @@ function planOptInReset_(rows, cfg, paidThisYear) {
     var fee = field_(r, cfg.COL_OPTIN_FEE);
     var raw = String(fee == null ? '' : fee).trim();
     var marker = String(field_(r, cfg.COL_ENROL_TYPE) == null ? '' : field_(r, cfg.COL_ENROL_TYPE)).trim();
-    var cleaned = clearOptInMarker_(marker, cfg.OPTIN_MARKER_PATTERN);
+    var cleaned = expiredOptInBecomes_(marker, field_(r, cfg.COL_SLBUS), cfg);
 
     if (!isNonZeroFee_(fee) && cleaned === marker) return;
 
@@ -153,7 +150,11 @@ function runOptInReset(confirmCount) {
     }
 
     var master = getMasterSheet_();
-    var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_OPTIN_FEE, cfg.COL_ENROL_TYPE]);
+    // SLBUS is required, not incidental: expiredOptInBecomes_ reads it to decide
+    // what an expired opt-in falls back to, so a renamed header here would
+    // silently write 'Not Enrolled' over students the registrar does charge.
+    var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_OPTIN_FEE,
+                                     cfg.COL_ENROL_TYPE, cfg.COL_SLBUS]);
     var paidThisYear = currentYearOptInIds_(readOptInPayments_(), due.academicYear);
     var plan = planOptInReset_(read.rows, cfg, paidThisYear);
     var spared = Object.keys(paidThisYear).length;
@@ -286,4 +287,171 @@ function checkOptInReset() {
   console.warn(msg);
   sendAlert_('Opt-in reset is overdue (' + label + ')', msg, cfg);
   return { due: true, done: false, summary: msg };
+}
+
+// --- One-off: collapse EnrolType to a single value --------------------------
+//
+// The column used to carry a comma-joined list -- 'Auto Enrolled, Opt-Out Fee
+// Refunded' -- because the opt-in and opt-out paths appended to whatever was
+// already there. A student holds ONE enrolment type, so those paths now
+// replace the cell, and the rows written under the old model have to be
+// brought into line.
+//
+// Run ONCE, after the code is pushed. Every write path already writes a single
+// value, so a row touched at the counter migrates itself; this is for the rest.
+
+var ENROL_MIGRATION_TAB = 'EnrolTypeMigration';
+var ENROL_MIGRATION_HEADERS =
+  ['Timestamp', 'StudentID', 'Row', 'Field', 'From', 'To', 'Why', 'By'];
+
+/**
+ * What one row becomes. Pure.
+ *
+ * ORDER IS THE WHOLE THING. Opt-out is tested first and wins outright: it is
+ * the only token that can take a tuition-charged student off the bus, their
+ * SLBUS is non-zero because the refund happens in tuition, and collapsing
+ * 'Auto Enrolled, Opt-Out Fee Refunded' the other way would hand the row back
+ * to the ingest and erase the refund on the next Monday.
+ *
+ * Then the counter's opt-in, then an entitlement somebody granted, and only
+ * then the levy. Every one of those beats the levy because the levy is the one
+ * fact we can always recompute.
+ *
+ * Campus is rescued BEFORE the collapse, not after: HUM101 and IAP exist only
+ * at Thunder Bay, so the token has been standing in for a campus, and once the
+ * cell holds one value an opted-out HUM101 student would fall to CAMPUS_BLANK.
+ * Only a BLANK campus is filled -- a row saying HUM101 and ORIL is a
+ * contradiction that ENROL_CAMPUS_CONFLICT reports for a human, and this must
+ * not quietly resolve it.
+ */
+function planEnrolTypeMigration_(rows, cfg) {
+  var changes = [];
+
+  (rows || []).forEach(function (r) {
+    var id = normalizeStudentId_(field_(r, cfg.COL_STUDENT_ID));
+    var from = String(field_(r, cfg.COL_ENROL_TYPE) == null
+      ? '' : field_(r, cfg.COL_ENROL_TYPE)).trim();
+    if (!from) return;
+
+    var campus = String(field_(r, cfg.COL_CAMPUS) == null
+      ? '' : field_(r, cfg.COL_CAMPUS)).trim();
+    var implied = campus ? '' : impliedCampus_(from, cfg);
+    if (implied) {
+      changes.push({ row: r._row, studentId: id, field: cfg.COL_CAMPUS,
+                     from: campus, to: implied,
+                     why: 'implied by "' + from + '", which exists only there' });
+    }
+
+    var to;
+    var why;
+    if (enrolMatches_(from, cfg.ENROL_OPTED_OUT)) {
+      to = cfg.ENROL_OPTED_OUT_TEXT;
+      why = 'approved opt-out beats everything';
+    } else if (hasOptInMarker_(from, cfg.OPTIN_MARKER_PATTERN)) {
+      to = cfg.OPTIN_MARKER_TEXT;
+      why = 'paid at the counter';
+    } else {
+      var ent = (cfg.ENROL_MANUAL_VALUES || []).filter(function (v) {
+        return enrolMatches_(from, [v]);
+      })[0];
+      if (ent) {
+        to = ent;
+        why = 'entitlement granted by a person';
+      } else {
+        to = deriveEnrolType_('', field_(r, cfg.COL_SLBUS), cfg) ||
+             cfg.ENROL_NOT_ENROLLED_TEXT;
+        why = 'nothing a person decided; follows the levy';
+      }
+    }
+
+    if (normalize_(to) !== normalize_(from)) {
+      changes.push({ row: r._row, studentId: id, field: cfg.COL_ENROL_TYPE,
+                     from: from, to: to, why: why });
+    }
+  });
+
+  return changes;
+}
+
+/**
+ * Collapse every EnrolType cell to one value, and rescue the implied campuses.
+ *
+ * Preview by default. Apply with the exact count, the same contract as
+ * runOptInReset() and runBadgeWriteThrough() -- a plan that moved since you
+ * read it refuses rather than writing a number nobody saw.
+ *
+ * @param options {{ apply?: boolean, expect?: number }}
+ */
+function runEnrolTypeMigration(options) {
+  var opts = options || {};
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+
+  return withLock_(function () {
+    var master = getMasterSheet_();
+    var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_ENROL_TYPE,
+                                     cfg.COL_CAMPUS, cfg.COL_SLBUS]);
+    var changes = planEnrolTypeMigration_(read.rows, cfg);
+
+    var enrol = changes.filter(function (c) { return c.field === cfg.COL_ENROL_TYPE; });
+    var camp = changes.filter(function (c) { return c.field === cfg.COL_CAMPUS; });
+    var shape = changes.length + ' change(s): ' + enrol.length + ' enrolment type(s), ' +
+      camp.length + ' campus(es) rescued from a HUM101/IAP row that had none';
+
+    if (!opts.apply) {
+      var preview = 'EnrolType migration PREVIEW (master untouched) — ' + shape + '.\n' +
+        (enrol.length
+          ? '  First 5: ' + enrol.slice(0, 5).map(function (c) {
+              return c.studentId + ' "' + c.from + '" -> "' + c.to + '" (' + c.why + ')';
+            }).join('; ') + '\n'
+          : '') +
+        '  Apply with runEnrolTypeMigration({ apply: true, expect: ' +
+        changes.length + ' }).';
+      console.log(preview);
+      return { applied: false, planned: changes.length, enrol: enrol.length,
+               campus: camp.length, summary: preview };
+    }
+
+    if (Number(opts.expect) !== changes.length) {
+      throw new Error('Refusing: you approved ' + opts.expect + ' change(s) but ' +
+        changes.length + ' now qualify. The sheet moved since you read the preview. ' +
+        'Re-run runEnrolTypeMigration() and check the new number.');
+    }
+    if (!changes.length) {
+      return { applied: true, planned: 0, enrol: 0, campus: 0,
+               summary: 'EnrolType migration: nothing to do.' };
+    }
+
+    // THE INTERLOCK. Everything above this line is a read.
+    assertWritable_(cfg.MASTER_SHEET_NAME);
+
+    // One batched write per column. Cell-by-cell over a 14,000-row master does
+    // not finish inside the six-minute limit, and a run that dies half way
+    // leaves the column in a state no log describes.
+    [cfg.COL_ENROL_TYPE, cfg.COL_CAMPUS].forEach(function (name) {
+      var mine = changes.filter(function (c) { return c.field === name; });
+      if (!mine.length) return;
+      var colIdx = col_(read.map, name);
+      var range = master.getRange(2, colIdx, master.getLastRow() - 1, 1);
+      var values = range.getValues();
+      mine.forEach(function (c) { values[c.row - 2][0] = c.to; });
+      range.setValues(values);
+    });
+    SpreadsheetApp.flush();
+
+    var now = new Date();
+    var who = String(Session.getEffectiveUser().getEmail() || 'unknown');
+    appendRows_(ENROL_MIGRATION_TAB, ENROL_MIGRATION_HEADERS,
+      changes.map(function (c) {
+        return { Timestamp: now, StudentID: c.studentId, Row: c.row,
+                 Field: c.field, From: c.from, To: c.to, Why: c.why, By: who };
+      }));
+
+    var summary = 'EnrolType migration APPLIED — ' + shape + '.\n' +
+      '  Every change is in ' + ENROL_MIGRATION_TAB + ' with its previous value.\n' +
+      '  Run runActivation() next: the active count must NOT move. If it does, ' +
+      'this changed somebody\'s eligibility and should be reversed from that tab.';
+    console.log(summary);
+    return { applied: true, planned: changes.length, enrol: enrol.length,
+             campus: camp.length, summary: summary };
+  });
 }

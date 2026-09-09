@@ -80,13 +80,17 @@ function validateOptIn_(studentId, amount, method, rows, cfg) {
   var markerFrom = String(field_(target, cfg.COL_ENROL_TYPE) == null
     ? '' : field_(target, cfg.COL_ENROL_TYPE)).trim();
 
-  // Paying at the office is the way BACK from an approved opt-out, so the
-  // opt-out marker has to come off with the same action. Leaving it would let
-  // a student's own history refuse the payment they just made, and the row
-  // would read as opted-out and paid at the same time.
-  var markerTo = addOptInMarker_(
-    stripEnrolValues_(markerFrom, cfg.ENROL_OPTED_OUT),
-    cfg.OPTIN_MARKER_TEXT, cfg.OPTIN_MARKER_PATTERN);
+  // Paying at the office is the way BACK from an approved opt-out, and with one
+  // value per student the payment simply becomes the enrolment type. No strip,
+  // no append: leaving the old marker beside it would let a student's own
+  // history refuse the payment they just made, and the row would read as
+  // opted-out and paid at the same time.
+  //
+  // The 'Auto Enrolled' token this used to preserve is not lost. That fact is
+  // the REGISTRAR'S — it means SLBUS is non-zero — and it is read straight off
+  // SLBUS wherever it is needed, which is more reliable than a token in a cell
+  // a human can edit.
+  var markerTo = cfg.OPTIN_MARKER_TEXT;
 
   return {
     row: target._row, studentId: id, value: value,
@@ -159,13 +163,19 @@ function validateOptOut_(studentId, reason, rows, cfg) {
   // — that marker is the only thing that actually takes them off the bus.
   //
   // A student who paid at the COUNTER has an Optin Fee that we do own, so that
-  // is zeroed and the opt-in marker removed.
+  // is zeroed.
   //
-  // A student with both gets both.
-  var markerTo = clearOptInMarker_(markerFrom, cfg.OPTIN_MARKER_PATTERN);
-  if (onLevy) {
-    markerTo = addOptInMarker_(markerTo, cfg.ENROL_OPTED_OUT_TEXT, '$a^');
-  }
+  // A student with both gets both, and both are still recorded — the fee going
+  // to zero is one, the enrolment type is the other. What is no longer done is
+  // carrying two enrolment types at once: a student holds one, and after an
+  // approved opt-out it is the opt-out.
+  //
+  // Off the levy the cell falls back to what the levy says rather than to
+  // blank, because a blank is re-stamped by the next ingest anyway.
+  var markerTo = onLevy
+    ? cfg.ENROL_OPTED_OUT_TEXT
+    : (deriveEnrolType_('', field_(target, cfg.COL_SLBUS), cfg) ||
+       cfg.ENROL_NOT_ENROLLED_TEXT);
 
   return {
     row: target._row, studentId: id, feeFrom: feeFrom,
@@ -177,17 +187,26 @@ function validateOptOut_(studentId, reason, rows, cfg) {
   };
 }
 
-/** Add the opt-in marker to an EnrolType cell without disturbing what is there. */
-function addOptInMarker_(text, marker, pattern) {
+/**
+ * Does this EnrolType cell record an opt-in taken at the counter? Pure.
+ *
+ * Replaces addOptInMarker_, which appended the marker to whatever was already
+ * in the cell. Nothing appends any more: a student holds one enrolment type, so
+ * recording an opt-in writes OPTIN_MARKER_TEXT and that is the whole cell.
+ *
+ * Still pattern-based rather than an equality test, because the pattern also
+ * has to recognise what is ALREADY in the sheet — 'Opt in', 'opt-in fee' and
+ * the rest of the spellings that accumulated before this app existed.
+ */
+function hasOptInMarker_(text, pattern) {
   var s = String(text == null ? '' : text).trim();
-  var m = String(marker || 'Opt-in').trim();
-  if (!s) return m;
-  // Already marked: adding a second one would make the cell read 'Opt-in, Opt-in'
-  // and the reset's pattern would have to strip both.
+  if (!s) return false;
   try {
-    if (new RegExp(pattern, 'i').test(s)) return s;
-  } catch (e) { /* a bad pattern is the reset's problem to report, not this one's */ }
-  return s + ', ' + m;
+    return new RegExp(pattern, 'i').test(s);
+  } catch (e) {
+    // A bad pattern is the reset's problem to report, not this one's.
+    return false;
+  }
 }
 
 /** Money in the master's own format, so the column stays uniform. */
@@ -425,15 +444,7 @@ function staffSetEnrolType(studentId, value, note) {
     var from = String(field_(target, cfg.COL_ENROL_TYPE) == null
       ? '' : field_(target, cfg.COL_ENROL_TYPE)).trim();
 
-    // Drop the derived values and any entitlement already there, then add the
-    // new one. An OPT-OUT MARKER IS NEVER REMOVED HERE: granting somebody a
-    // staff entitlement must not quietly undo an approved opt-out, and the two
-    // are independent — activationDecision_ still refuses an opted-out row.
-    var kept = stripEnrolValues_(from,
-      (cfg.ENROL_DERIVED_VALUES || []).concat(allowed));
-    var to = wanted
-      ? (kept ? kept + ', ' + wanted : wanted)
-      : kept;
+    var to = planSetEnrolType_(from, wanted, field_(target, cfg.COL_SLBUS), cfg);
 
     if (normalize_(to) === normalize_(from)) {
       return { studentId: id, row: target._row, from: from, to: from, changed: false };
@@ -455,6 +466,38 @@ function staffSetEnrolType(studentId, value, note) {
 
     return { studentId: id, row: target._row, from: from, to: to, changed: true };
   });
+}
+
+/**
+ * What EnrolType becomes when a staff member grants or clears an entitlement.
+ * Pure, so the refusal below is testable without a spreadsheet.
+ *
+ * ONE VALUE. A student has one enrolment type; the cell is not a list.
+ *
+ * REFUSES on an approved opt-out. The old cell carried both tokens, so
+ * granting Staff could sit beside 'Opt-Out Fee Refunded' and leave the refund
+ * on the record. With one value it would overwrite it — and because Staff is
+ * in ENROL_FEE_EXEMPT, the student would be back on a bus with nothing but a
+ * GRANT_ENTITLEMENT line in the AuditLog to say why. Blocking keeps the
+ * promise the two-token version made, and the way back is a real opt-in, which
+ * takes the money and writes the dated ledger row September reads.
+ *
+ * Clearing an entitlement falls back to the levy rather than to blank: an
+ * empty cell is re-stamped by the next ingest anyway, and 'Not Enrolled' says
+ * what is true rather than saying nothing.
+ */
+function planSetEnrolType_(from, wanted, slbus, cfg) {
+  if (enrolMatches_(from, cfg.ENROL_OPTED_OUT)) {
+    throw new Error(
+      'This student has an approved opt-out (' + String(from).trim() + '), and a ' +
+      'student holds one enrolment type — setting "' + (wanted || '(none)') + '" ' +
+      'would replace it and put them back on the bus with only an audit line to ' +
+      'show for it. Record an opt-in first if they have paid to rejoin: that takes ' +
+      'the amount, the method and the date, and leaves the ledger row the ' +
+      'September reset reads.'
+    );
+  }
+  return wanted || deriveEnrolType_('', slbus, cfg) || cfg.ENROL_NOT_ENROLLED_TEXT;
 }
 
 // --- Backfilling the ledger ------------------------------------------------

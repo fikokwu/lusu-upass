@@ -16,8 +16,8 @@ const FILES = [
   'src/StaffApp.gs', 'src/OptIn.gs', 'src/Rollover.gs'
 ];
 const EXPOSE = [
-  'validateOptIn_', 'validateOptOut_', 'addOptInMarker_', 'formatMoney_',
-  'currentYearOptInIds_', 'clearOptInMarker_', 'activationDecision_',
+  'validateOptIn_', 'validateOptOut_', 'hasOptInMarker_', 'formatMoney_',
+  'currentYearOptInIds_', 'activationDecision_',
   'enrolMatches_', 'stripEnrolValues_', 'deriveEnrolType_', 'enrolTokens_', 'normaliseEnrolSpelling_',
   'readObjects_', 'CONFIG_', 'field_'
 ];
@@ -113,13 +113,16 @@ test('an opt-out needs a reason', () => {
     /Give a reason/);
 });
 
-test('opting out zeroes the fee and removes the marker', () => {
+test('opting out zeroes the fee and replaces the enrolment type', () => {
   const S = load();
   const cfg = S.CONFIG_();
+  // A student holds ONE enrolment type. Off the levy there is no refund to
+  // record, so the cell falls to what the levy says rather than to blank —
+  // a blank is what the next ingest overwrites.
   const p = S.validateOptOut_('500', 'withdrew from studies',
-    rows(S, [row('500', 'Opt-in, Bursary', ' CA$ 316.00 ')]), cfg);
+    rows(S, [row('500', 'Opt-in', ' CA$ 316.00 ')]), cfg);
   assert.strictEqual(p.feeTo, cfg.OPTIN_RESET_VALUE);
-  assert.strictEqual(p.markerTo, 'Bursary', 'the rest of the cell survives');
+  assert.strictEqual(p.markerTo, 'Not Enrolled');
 });
 
 test('a tuition-charged student IS opted out — by the marker, not the levy', () => {
@@ -134,9 +137,12 @@ test('a tuition-charged student IS opted out — by the marker, not the levy', (
 
   assert.strictEqual(p.onLevy, true);
   assert.strictEqual(p.clearsFee, false, 'SLBUS is never written from here');
-  assert.match(p.markerTo, /Opt-Out Fee Refunded/);
-  assert.match(p.markerTo, /Auto Enrol/,
-    'the record that they are tuition-charged must survive');
+  assert.strictEqual(p.markerTo, 'Opt-Out Fee Refunded',
+    'one enrolment type, and after an approved opt-out it is the opt-out');
+  // The tuition-charge fact is not lost with the token. It belongs to the
+  // REGISTRAR and is read straight off SLBUS, which the weekly file restamps —
+  // more reliable than a word in a cell a human can edit.
+  assert.strictEqual(p.onLevy, true);
 });
 
 test('the opt-out marker actually deactivates', () => {
@@ -180,9 +186,9 @@ test('paying at the office lifts the opt-out', () => {
     rows(S, [row('500', 'Auto Enrol, Opt-Out Fee Refunded', 'CA$0.00', 'CA$316.00')]), cfg);
 
   assert.strictEqual(p.wasOptedOut, true);
-  assert.doesNotMatch(p.markerTo, /Opt-Out/);
-  assert.match(p.markerTo, /Opt-in/);
-  assert.match(p.markerTo, /Auto Enrol/, 'the tuition-charge record survives');
+  assert.strictEqual(p.markerTo, 'Opt-in',
+    'the payment IS the enrolment type now — no marker left beside it to ' +
+    'refuse the money the student just handed over');
 
   const after = S.activationDecision_(
     rows(S, [row('500', p.markerTo, p.feeTo, 'CA$316.00')])[0], cfg);
@@ -348,23 +354,27 @@ test('a counter payment and an entitlement are equally untouchable', () => {
 
 // --- the marker round-trips -----------------------------------------------
 
-test('the marker this app writes is one the reset can strip', () => {
+test('the marker this app writes is one the reset recognises', () => {
   const S = load();
   const cfg = S.CONFIG_();
   // If these two disagree the September reset zeroes the fee and leaves the
-  // marker, which reads as "opted in but never paid" -- worse than either.
-  const marked = S.addOptInMarker_('', cfg.OPTIN_MARKER_TEXT, cfg.OPTIN_MARKER_PATTERN);
-  assert.strictEqual(marked, 'Opt-in');
-  assert.strictEqual(S.clearOptInMarker_(marked, cfg.OPTIN_MARKER_PATTERN), '');
+  // enrolment type saying Opt-in, which reads as "opted in but never paid" --
+  // worse than either state on its own.
+  assert.ok(S.hasOptInMarker_(cfg.OPTIN_MARKER_TEXT, cfg.OPTIN_MARKER_PATTERN));
 });
 
-test('marking twice does not double up', () => {
+test('the reset recognises the spellings already in the sheet', () => {
   const S = load();
-  const cfg = S.CONFIG_();
-  const once = S.addOptInMarker_('Bursary', cfg.OPTIN_MARKER_TEXT, cfg.OPTIN_MARKER_PATTERN);
-  assert.strictEqual(once, 'Bursary, Opt-in');
-  assert.strictEqual(
-    S.addOptInMarker_(once, cfg.OPTIN_MARKER_TEXT, cfg.OPTIN_MARKER_PATTERN), once);
+  const p = S.CONFIG_().OPTIN_MARKER_PATTERN;
+  // Still a pattern rather than an equality test, because it has to match what
+  // accumulated in the column before this app existed.
+  ['Opt-in', 'Opt in', 'optin', 'Optin Fee'].forEach((v) => {
+    assert.ok(S.hasOptInMarker_(v, p), v + ' must read as an opt-in');
+  });
+  // And must NOT claim the opt-out, which is a different decision entirely.
+  assert.ok(!S.hasOptInMarker_('Opt-Out Fee Refunded', p));
+  assert.ok(!S.hasOptInMarker_('', p));
+  assert.ok(!S.hasOptInMarker_('Auto Enrolled', p));
 });
 
 // --- an entitlement can settle the campus ---------------------------------
@@ -497,4 +507,51 @@ test('the same student listed twice is refused', () => {
     ]), {}, 2026, S.CONFIG_());
   assert.strictEqual(r.entries.length, 1);
   assert.match(r.errors[0], /listed twice/);
+});
+
+// --- granting an entitlement ------------------------------------------------
+//
+// staffSetEnrolType had no test at all, and it is the write site with the most
+// explicit contract: it used to promise that granting Staff would never undo an
+// approved opt-out. It kept that promise by leaving both tokens in the cell.
+// A student holds ONE enrolment type, so it now keeps it by refusing.
+
+const setLoad = () => loadScope(FILES, EXPOSE.concat(
+  ['planSetEnrolType_', 'deriveEnrolType_']));
+
+test('granting an entitlement replaces the cell, it does not accumulate', () => {
+  const S = setLoad();
+  const cfg = S.CONFIG_();
+  assert.strictEqual(S.planSetEnrolType_('Auto Enrolled', 'Staff', 'CA$316.00', cfg), 'Staff');
+  assert.strictEqual(S.planSetEnrolType_('Not Enrolled', 'HUM101', 'CA$0.00', cfg), 'HUM101');
+  // Not 'Staff, HUM101' — one value, whatever was there before.
+  assert.strictEqual(S.planSetEnrolType_('Staff', 'HUM101', 'CA$0.00', cfg), 'HUM101');
+});
+
+test('granting an entitlement to an opted-out student is REFUSED', () => {
+  const S = setLoad();
+  const cfg = S.CONFIG_();
+  // Staff is in ENROL_FEE_EXEMPT, so overwriting the opt-out would put a
+  // refunded student straight back on a bus with only a GRANT_ENTITLEMENT
+  // audit line to show for it.
+  assert.throws(
+    () => S.planSetEnrolType_('Opt-Out Fee Refunded', 'Staff', 'CA$316.00', cfg),
+    /approved opt-out/);
+  // The message has to name the way back, or staff will edit the cell by hand.
+  assert.throws(
+    () => S.planSetEnrolType_('Opt-Out Fee Refunded', 'Staff', 'CA$316.00', cfg),
+    /Record an opt-in/);
+  // 'Fee Removed' is the other opted-out value and must behave identically.
+  assert.throws(
+    () => S.planSetEnrolType_('Fee Removed', 'HUM101', 'CA$0.00', cfg),
+    /approved opt-out/);
+});
+
+test('clearing an entitlement falls back to the levy, never to blank', () => {
+  const S = setLoad();
+  const cfg = S.CONFIG_();
+  // A blank cell is re-stamped by the next ingest anyway, so blanking says
+  // nothing and then quietly becomes something.
+  assert.strictEqual(S.planSetEnrolType_('Staff', '', 'CA$316.00', cfg), 'Auto Enrolled');
+  assert.strictEqual(S.planSetEnrolType_('Staff', '', 'CA$0.00', cfg), 'Not Enrolled');
 });
