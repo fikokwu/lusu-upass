@@ -595,6 +595,22 @@ var CONFIG_DEFAULTS_ = {
   // is a wasted trip -- they have nothing to record yet.
   CARD_ISSUER: 'the library',
 
+  // Who is NOT charged the levy automatically, and therefore has to opt in at
+  // the counter to ride. Part-time and graduate students today.
+  //
+  // Used only to choose which sentence a student is shown when they have no
+  // fee. It is not an eligibility rule and activationDecision_ never reads it:
+  // eligibility stays "a non-zero fee, whoever you are". Getting these lists
+  // wrong shows somebody the wrong advice, not the wrong answer.
+  //
+  // THE REGISTRAR OWNS Status AND Level. A counter-added row may carry values a
+  // staff member typed, and the weekly file corrects them -- see the upsert in
+  // computeIngestPlan_. So this advice follows the registrar as soon as it has
+  // an opinion, which is the right way round: the counter is guessing until
+  // the file arrives.
+  OPTIN_REQUIRED_STATUSES: ['P'],
+  OPTIN_REQUIRED_LEVELS: ['GR'],
+
   // --- Annual rollover: the opt-in grace period ---------------------------
   //
   // Last year's opt-in keeps working into the new academic year so nobody is

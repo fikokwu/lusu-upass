@@ -28,7 +28,8 @@ const rows = (S, list) =>
 /** [id, first, last, slbus, slbuo, status, campus, level, enrol, optin, repl, badge] */
 const r = (id, over = {}) => {
   const base = [id, 'Jane', 'Doe', 'CA$0.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', ''];
-  const idx = { first: 1, slbus: 3, slbuo: 4, campus: 6, optin: 9, badge: 11 };
+  const idx = { first: 1, slbus: 3, slbuo: 4, status: 5, campus: 6, level: 7,
+                optin: 9, badge: 11 };
   Object.keys(over).forEach((k) => { base[idx[k]] = over[k]; });
   return base;
 };
@@ -238,4 +239,59 @@ test('an address on the preview list is the only thing that bypasses the switch'
   assert.strictEqual(preview('student@lakeheadu.ca', ['vpfin@lusu.ca'], false), false);
   assert.strictEqual(preview('', ['vpfin@lusu.ca'], false), false);
   assert.strictEqual(preview('vpfin@lusu.ca', [], false), false);
+});
+
+// --- students the levy never charges ---------------------------------------
+
+test('a part-time student with no fee is told to opt in, not to query a charge', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // The generic wording invites them to chase a charge that was correctly never
+  // made. Part-time and graduate students are not on the levy at all, so the
+  // useful sentence is the one naming what they can do about it.
+  const a = S.studentAnswer_(
+    rows(S, [r('9613', { status: 'P', badge: '39070' })])[0], cfg);
+  assert.strictEqual(a.active, false);
+  assert.match(a.headline, /not charged the U-Pass fee automatically/i);
+  assert.match(a.action, /pay the fee/i);
+  // The code stays the same so the office and the student are still talking
+  // about the same thing when one of them phones the other.
+  assert.strictEqual(a.reference, 'NO_QUALIFYING_FEE');
+});
+
+test('a graduate student gets the same advice as a part-time one', () => {
+  const S = load();
+  const a = S.studentAnswer_(
+    rows(S, [r('9613', { level: 'GR', badge: '39070' })])[0], S.CONFIG_());
+  assert.match(a.headline, /not charged the U-Pass fee automatically/i);
+});
+
+test('a full-time undergrad with no fee still gets the generic wording', () => {
+  const S = load();
+  // For them a missing levy IS worth querying — it should have been charged.
+  const a = S.studentAnswer_(
+    rows(S, [r('9613', { status: 'F', level: 'UG', badge: '39070' })])[0], S.CONFIG_());
+  assert.match(a.headline, /no U-Pass fee on your account/i);
+  assert.match(a.action, /should have been charged automatically/i);
+});
+
+test('an unknown status falls back to the generic wording rather than guessing', () => {
+  const S = load();
+  // The registrar owns Status and Level. Before the weekly file has an opinion
+  // they can both be blank, and inventing advice from nothing is worse than
+  // the general sentence.
+  const a = S.studentAnswer_(
+    rows(S, [r('9613', { status: '', level: '', badge: '39070' })])[0], S.CONFIG_());
+  assert.match(a.headline, /no U-Pass fee on your account/i);
+});
+
+test('this changes the wording only, never who rides', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['activationDecision_', 'needsOptIn_']));
+  const cfg = S.CONFIG_();
+  // activationDecision_ must not read the opt-in lists: eligibility stays
+  // "a non-zero fee, whoever you are". A part-time student who HAS paid is
+  // active exactly like anybody else.
+  const paid = rows(S, [r('9613', { status: 'P', optin: 'CA$316.00', badge: '39070' })])[0];
+  assert.strictEqual(S.needsOptIn_(paid, cfg), true);
+  assert.strictEqual(S.activationDecision_(paid, cfg).active, true);
 });

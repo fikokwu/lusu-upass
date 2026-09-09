@@ -35,6 +35,13 @@ var STUDENT_REASON_TEXT_ = {
     headline: 'We have no U-Pass fee on your account.',
     action: 'If you believe you have paid or should have been charged automatically, contact %s.'
   },
+  // The same finding, for a student the levy was never going to charge. The
+  // generic sentence above invites them to query a charge that was correctly
+  // never made; this one tells them the thing they can act on.
+  NO_QUALIFYING_FEE_OPTIN: {
+    headline: 'Part-time and graduate students are not charged the U-Pass fee automatically.',
+    action: 'To start riding, bring your student ID to %s and pay the fee.'
+  },
   NO_BADGE: {
     // TWO desks, in order, and the order is the point. The library issues the
     // card; the LUSU office records the number against the student. Sending
@@ -159,6 +166,27 @@ function resolveStudentByEmail_(email, masterRows, directoryRows, cfg) {
  * Deliberately narrow: whether the pass works, what to do if not, and nothing
  * else. No fee amounts, no other students, no internal row numbers.
  */
+/**
+ * Is this student one the levy never charges? Pure.
+ *
+ * Chooses which sentence they see when they have no fee, and nothing else.
+ * activationDecision_ does not read this: eligibility stays "a non-zero fee,
+ * whoever you are", so being wrong here shows the wrong advice rather than
+ * producing the wrong answer.
+ *
+ * Reads Status and Level, which the REGISTRAR owns — a counter-added row may
+ * carry what a staff member typed until the weekly file corrects it. Unknown on
+ * both counts falls back to the generic wording rather than guessing.
+ */
+function needsOptIn_(row, cfg) {
+  var has = function (value, list) {
+    var v = normalize_(value);
+    return !!v && (list || []).some(function (x) { return normalize_(x) === v; });
+  };
+  return has(field_(row, cfg.COL_STATUS), cfg.OPTIN_REQUIRED_STATUSES) ||
+         has(field_(row, cfg.COL_LEVEL), cfg.OPTIN_REQUIRED_LEVELS);
+}
+
 function studentAnswer_(row, cfg) {
   var d = activationDecision_(row, cfg);
   var contact = cfg.SUPPORT_CONTACT || 'the U-Pass office';
@@ -181,7 +209,14 @@ function studentAnswer_(row, cfg) {
   }
   // Any reason the priority list has not heard of still gets a usable answer
   // rather than a blank page.
-  var text = STUDENT_REASON_TEXT_[primary] || {
+  // Same reason code, different sentence, for somebody the levy was never
+  // going to charge. The reference stays NO_QUALIFYING_FEE so the office and
+  // the student are still talking about the same thing on the phone.
+  var key = (primary === INACTIVE_REASONS.NO_QUALIFYING_FEE && needsOptIn_(row, cfg))
+    ? 'NO_QUALIFYING_FEE_OPTIN'
+    : primary;
+
+  var text = STUDENT_REASON_TEXT_[key] || {
     headline: 'Your U-Pass is not active.',
     action: 'Contact %s.'
   };
