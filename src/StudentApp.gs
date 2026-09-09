@@ -36,8 +36,14 @@ var STUDENT_REASON_TEXT_ = {
     action: 'If you believe you have paid or should have been charged automatically, contact %s.'
   },
   NO_BADGE: {
+    // TWO desks, in order, and the order is the point. The library issues the
+    // card; the LUSU office records the number against the student. Sending
+    // them to LUSU first is a wasted trip, because there is nothing to record
+    // until the library has issued it.
     headline: 'You have paid, but we have no card on file for you.',
-    action: 'Bring photo ID to %s and they will issue your card.'
+    action: 'Get your student card from %s, then bring it to %s so it can be ' +
+            'recorded against your account.',
+    issuer: true
   },
   BADGE_NOT_PLAUSIBLE: {
     headline: 'There is a problem with the card number recorded against your account.',
@@ -180,11 +186,17 @@ function studentAnswer_(row, cfg) {
     action: 'Contact %s.'
   };
 
+  // The card message names the issuer first, then the office. Everything else
+  // has one %s and it is the office.
+  var action = text.issuer
+    ? text.action.replace('%s', cfg.CARD_ISSUER || 'the library').replace('%s', contact)
+    : text.action.replace('%s', contact);
+
   return {
     active: false,
     firstName: String(field_(row, cfg.COL_FIRST_NAME) || ''),
     headline: text.headline,
-    action: text.action.replace('%s', contact),
+    action: action,
     reference: primary || 'UNKNOWN'
   };
 }

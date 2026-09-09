@@ -589,6 +589,12 @@ var CONFIG_DEFAULTS_ = {
   SOURCE_EMAIL_COLUMN: '',       // Colleague field name. Confirm with TSC before setting.
   SUPPORT_CONTACT: 'the LUSU U-Pass office',
 
+  // Who ISSUES a student card, which is not who records it. The library issues
+  // the card; the student then brings it to the LUSU office, which is what puts
+  // the number against their record. Sending a card-less student to LUSU first
+  // is a wasted trip -- they have nothing to record yet.
+  CARD_ISSUER: 'the library',
+
   // --- Annual rollover: the opt-in grace period ---------------------------
   //
   // Last year's opt-in keeps working into the new academic year so nobody is

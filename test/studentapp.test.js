@@ -116,11 +116,19 @@ test('an active student is told so, with no action to take', () => {
 
 test('paid but no card gets the one instruction that fixes it', () => {
   const S = load();
-  // The 33 students this whole project exists for.
-  const a = S.studentAnswer_(rows(S, [r('9613', { slbus: 'CA$282.00', badge: '' })])[0], S.CONFIG_());
+  const cfg = S.CONFIG_();
+  const a = S.studentAnswer_(rows(S, [r('9613', { slbus: 'CA$282.00', badge: '' })])[0], cfg);
   assert.strictEqual(a.active, false);
   assert.strictEqual(a.reference, 'NO_BADGE');
-  assert.match(a.action, /photo ID/i);
+
+  // TWO desks, and the order is the instruction. The library ISSUES the card;
+  // the LUSU office RECORDS it. Sent to LUSU first the student arrives with
+  // nothing to record and makes the trip twice.
+  assert.match(a.action, new RegExp(cfg.CARD_ISSUER, 'i'));
+  assert.match(a.action, new RegExp(cfg.SUPPORT_CONTACT, 'i'));
+  assert.ok(a.action.indexOf(cfg.CARD_ISSUER) < a.action.indexOf(cfg.SUPPORT_CONTACT),
+    'the issuer has to come first or the trip is wasted');
+  assert.doesNotMatch(a.action, /%s/, 'no placeholder may reach a student');
 });
 
 test('the contact placeholder is filled in, never shown raw', () => {
