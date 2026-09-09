@@ -500,3 +500,40 @@ test('write-through refuses while the legacy sender may still be running', () =>
   assert.throws(() => S.runBadgeWriteThrough(), /BLOCKED/);
   assert.throws(() => S.runBadgeWriteThrough({ apply: true }), /legacy sender is off/);
 });
+
+test('the write-through preview NAMES the badges it refused', () => {
+  // "4 implausible badge(s) refused" is a number nobody can act on, and these
+  // come from the card office FEED — so they are not the rows DataQuality
+  // reports as IMPLAUSIBLE_BADGE, which reads the master's own column. Without
+  // the values printed there is nowhere at all to see them.
+  const master = [MASTER_HEADERS,
+    ['500', 'A', 'B', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', ''],
+    ['501', 'C', 'D', 'CA$316.00', 'CA$0.00', 'F', 'TBAY', 'UG', '', '', '', '']];
+  const feed = [['StudentID', 'BadgeID', 'ReceivedAt', 'MessageId'],
+    ['500', 'N/A', '', 'm1'],
+    ['501', '35519', '', 'm2']];
+
+  const sheets = {
+    'UPass_Master_list': fakeSheet('UPass_Master_list', master),
+    'BadgeFeed': fakeSheet('BadgeFeed', feed)
+  };
+  const S = loadScope(
+    ['src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Activation.gs'],
+    ['runBadgeWriteThrough'],
+    Object.assign(defaultStubs(), {
+      PropertiesService: { getScriptProperties: () => ({
+        getProperties: () => ({
+          MASTER_SPREADSHEET_ID: 'wt-preview',
+          BADGE_WRITE_THROUGH_ENABLED: 'true'
+        })
+      }) },
+      SpreadsheetApp: { openById: () => ({ getSheetByName: (n) => sheets[n] || null }) }
+    }));
+
+  const r = S.runBadgeWriteThrough();          // preview: writes nothing
+  assert.strictEqual(r.applied, false);
+  assert.strictEqual(r.planned, 1, 'only the well-formed badge is written');
+  assert.strictEqual(r.rejected.length, 1);
+  assert.match(r.summary, /refused/);
+  assert.match(r.summary, /500 -> "N\/A"/, 'the student and the value, not a count');
+});
