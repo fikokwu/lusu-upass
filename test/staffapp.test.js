@@ -624,3 +624,58 @@ test('the card-length message quotes the live range, not a typed-in one', () => 
     new RegExp(cfg.MIN_BADGE_DIGITS + '-' + cfg.MAX_BADGE_DIGITS + ' digits'));
   assert.doesNotMatch(t.action, /%s/, 'the placeholder must be substituted');
 });
+
+// --- status and level at the counter ---------------------------------------
+
+test('a counter add can set full/part-time and undergrad/grad', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  const p = S.validateNewStudent_(
+    { studentId: '777001', firstName: 'Ada', lastName: 'Lovelace',
+      campus: 'TBAY', status: 'p', level: 'gr' }, [], cfg);
+  // Stored as the sheet's own codes, whatever case was typed.
+  assert.strictEqual(p.status, 'P');
+  assert.strictEqual(p.level, 'GR');
+});
+
+test('status and level are optional, unlike campus', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // A blank campus makes the student CAMPUS_BLANK and keeps them off the bus
+  // whatever they pay, so campus is required. Neither of these is read by
+  // activationDecision_ at all, and the registrar fills them in when it catches
+  // up — so a counter that does not know must not be made to guess.
+  const p = S.validateNewStudent_(
+    { studentId: '777002', firstName: 'Ada', lastName: 'Lovelace',
+      campus: 'TBAY' }, [], cfg);
+  assert.strictEqual(p.status, '');
+  assert.strictEqual(p.level, '');
+});
+
+test('a code nobody recognises is refused, and the message lists the real ones', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // Junk here survives every ingest and reads as fact afterwards.
+  assert.throws(() => S.validateNewStudent_(
+    { studentId: '777003', firstName: 'A', lastName: 'B', campus: 'TBAY',
+      status: 'FT' }, [], cfg), /Status must be one of.*Full-time/s);
+  assert.throws(() => S.validateNewStudent_(
+    { studentId: '777004', firstName: 'A', lastName: 'B', campus: 'TBAY',
+      level: 'Masters' }, [], cfg), /Level must be one of.*Graduate/s);
+});
+
+test('the form can only offer values the validator accepts', () => {
+  const S = load();
+  const cfg = S.CONFIG_();
+  // The page builds its dropdowns from these, so a value it offers must pass.
+  cfg.STUDENT_STATUSES.forEach((s) => {
+    assert.strictEqual(S.validateNewStudent_(
+      { studentId: '7770', firstName: 'A', lastName: 'B', campus: 'TBAY',
+        status: s.code }, [], cfg).status, s.code);
+  });
+  cfg.STUDENT_LEVELS.forEach((l) => {
+    assert.strictEqual(S.validateNewStudent_(
+      { studentId: '7770', firstName: 'A', lastName: 'B', campus: 'TBAY',
+        level: l.code }, [], cfg).level, l.code);
+  });
+});

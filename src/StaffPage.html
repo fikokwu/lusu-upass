@@ -422,9 +422,36 @@ function addStudentPanel(term) {
     campus.appendChild(o);
   });
 
+  // Code/label pairs from the server, so the dropdown cannot offer a value the
+  // validator would refuse. Shown as 'Full-time' rather than 'F': the counter
+  // is worked by people who have been there a year and people who started last
+  // week, and the sheet's own codes only make sense to the first.
+  function coded(pairs, placeholder) {
+    var sel = document.createElement('select');
+    var blank = document.createElement('option');
+    blank.value = ''; blank.textContent = placeholder;
+    sel.appendChild(blank);
+    (pairs || []).forEach(function (p) {
+      var o = document.createElement('option');
+      o.value = p.code; o.textContent = p.label;
+      sel.appendChild(o);
+    });
+    return sel;
+  }
+  var status = coded(STATE.statuses, 'Full/part-time…');
+  var level = coded(STATE.levels, 'Undergrad/grad…');
+
   var r1 = el('div', null, 'row2');
   [id, first, last, campus].forEach(function (n) { r1.appendChild(n); });
   p.appendChild(r1);
+
+  // Optional, and the form says so. The registrar fills these in when it
+  // catches up, and neither affects whether the student can ride -- so a
+  // counter that does not know must not be blocked from adding them.
+  var r1b = el('div', null, 'row2');
+  [status, level].forEach(function (n) { r1b.appendChild(n); });
+  r1b.appendChild(el('span', 'optional — the registrar file fills these in', 'why'));
+  p.appendChild(r1b);
 
   var note = input('Note (optional) — e.g. registered today', '280px');
   var go = el('button', 'Add student', 'go primary');
@@ -433,8 +460,9 @@ function addStudentPanel(term) {
     go.disabled = true; go.textContent = 'Adding…';
     google.script.run
       .withSuccessHandler(function (res) {
+        var who = [res.status, res.level].filter(Boolean).join('/');
         showOk('Student ' + res.studentId + ' added at ' + res.campus +
-          '. Now take their fee — Step 1 below.');
+          (who ? ' (' + who + ')' : '') + '. Now take their fee — Step 1 below.');
         document.getElementById('q').value = res.studentId;
         doSearch();
       })
@@ -443,7 +471,8 @@ function addStudentPanel(term) {
       })
       .staffAddStudent({
         studentId: id.value, firstName: first.value, lastName: last.value,
-        campus: campus.value, note: note.value
+        campus: campus.value, status: status.value, level: level.value,
+        note: note.value
       });
   };
   var r2 = el('div', null, 'row2');

@@ -251,9 +251,13 @@ function staffStatus() {
     // to know where it is. Hardcoding the URL would break on every redeploy
     // that mints a new one.
     webAppUrl: '',
-    // For the add-student form's campus list, so the page and the validator
-    // can never disagree about what a real campus is.
+    // For the add-student form's dropdowns, so the page and the validator can
+    // never disagree about what a real value is. Statuses and levels go as
+    // code/label pairs because 'F' and 'UG' mean nothing to somebody who
+    // started last week, and the counter is read by both.
     campuses: cfg.KNOWN_CAMPUSES || [],
+    statuses: cfg.STUDENT_STATUSES || [],
+    levels: cfg.STUDENT_LEVELS || [],
     lastExport: null
   };
   try {
@@ -516,7 +520,8 @@ function staffBadgeHistory(studentId) {
  */
 var MANUAL_ADDITIONS = 'ManualAdditions';
 var MANUAL_ADDITION_HEADERS =
-  ['AddedAt', 'StudentID', 'FirstName', 'LastName', 'Campus', 'User', 'Note'];
+  ['AddedAt', 'StudentID', 'FirstName', 'LastName', 'Campus', 'Status', 'Level',
+   'User', 'Note'];
 
 /**
  * Check a new student before anything is written. Pure.
@@ -547,6 +552,28 @@ function validateNewStudent_(fields, rows, cfg) {
       'the bus whatever they pay.');
   }
 
+  // Optional, unlike campus. A blank campus makes the student CAMPUS_BLANK and
+  // keeps them off the bus whatever they pay; a blank status or level costs
+  // nothing -- activationDecision_ never reads either, and the registrar file
+  // fills them in when it catches up. So a counter that does not know is not
+  // made to guess. What IS refused is a code nobody recognises, because that
+  // survives every ingest and reads as fact.
+  var oneOf = function (raw, pairs, what) {
+    var v = String(raw == null ? '' : raw).trim().toUpperCase();
+    if (!v) return '';
+    var known = (pairs || []).filter(function (p) {
+      return normalize_(p.code) === normalize_(v);
+    })[0];
+    if (!known) {
+      throw new Error(what + ' must be one of ' + (pairs || []).map(function (p) {
+        return p.code + ' (' + p.label + ')';
+      }).join(', ') + ', or left blank.');
+    }
+    return known.code;
+  };
+  var status = oneOf(f.status, cfg.STUDENT_STATUSES, 'Status');
+  var level = oneOf(f.level, cfg.STUDENT_LEVELS, 'Level');
+
   var clash = null;
   (rows || []).forEach(function (r) {
     if (!clash && normalizeStudentId_(field_(r, cfg.COL_STUDENT_ID)) === id) clash = r;
@@ -561,8 +588,7 @@ function validateNewStudent_(fields, rows, cfg) {
 
   return {
     studentId: id, firstName: first, lastName: last, campus: campus,
-    status: String(f.status == null ? '' : f.status).trim().toUpperCase(),
-    level: String(f.level == null ? '' : f.level).trim().toUpperCase(),
+    status: status, level: level,
     note: String(f.note == null ? '' : f.note).trim()
   };
 }
@@ -620,7 +646,8 @@ function staffAddStudent(fields) {
     // NOT_CURRENT_STUDENT within three ingests.
     appendRows_(MANUAL_ADDITIONS, MANUAL_ADDITION_HEADERS, [{
       AddedAt: now, StudentID: plan.studentId, FirstName: plan.firstName,
-      LastName: plan.lastName, Campus: plan.campus, User: email, Note: plan.note
+      LastName: plan.lastName, Campus: plan.campus,
+      Status: plan.status, Level: plan.level, User: email, Note: plan.note
     }]);
     SpreadsheetApp.flush();
 
@@ -630,11 +657,16 @@ function staffAddStudent(fields) {
     appendRows_('AuditLog', ['Timestamp', 'User', 'Action', 'StudentID', 'Detail'], [{
       Timestamp: now, User: email, Action: 'ADD_STUDENT', StudentID: plan.studentId,
       Detail: 'row ' + at + ': ' + plan.firstName + ' ' + plan.lastName + ', ' +
-        plan.campus + ', added at the counter before the registrar sent them' +
+        plan.campus +
+        (plan.status || plan.level
+          ? ', ' + [plan.status, plan.level].filter(String).join('/')
+          : '') +
+        ', added at the counter before the registrar sent them' +
         (plan.note ? '. ' + plan.note : '')
     }]);
 
-    return { studentId: plan.studentId, row: at, campus: plan.campus };
+    return { studentId: plan.studentId, row: at, campus: plan.campus,
+             status: plan.status, level: plan.level };
   });
 }
 
