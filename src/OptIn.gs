@@ -362,7 +362,7 @@ function readOptInPayments_() {
  * Latest, not any: somebody who opted in and then took a refund in the same
  * year must not be protected from the reset by their own reversed payment.
  */
-function currentYearOptInIds_(payments, academicYear) {
+function currentYearActionIds_(payments, academicYear, action) {
   var latest = {};
   (payments || []).forEach(function (p) {
     if (!p.studentId || p.academicYear !== academicYear) return;
@@ -373,9 +373,24 @@ function currentYearOptInIds_(payments, academicYear) {
 
   var out = {};
   Object.keys(latest).forEach(function (id) {
-    if (latest[id].action === OPTIN_ACTIONS.OPT_IN) out[id] = true;
+    if (latest[id].action === action) out[id] = true;
   });
   return out;
+}
+
+function currentYearOptInIds_(payments, academicYear) {
+  return currentYearActionIds_(payments, academicYear, OPTIN_ACTIONS.OPT_IN);
+}
+
+/**
+ * Students the ledger says were actually GRANTED an opt-out this year. Pure.
+ *
+ * The counterpart of the above, and the evidence that tells a real approved
+ * opt-out from a marker nobody can account for. An opt-out is a refund somebody
+ * received, so it has a dated row the same way a payment does.
+ */
+function currentYearOptOutIds_(payments, academicYear) {
+  return currentYearActionIds_(payments, academicYear, OPTIN_ACTIONS.OPT_OUT);
 }
 
 /** One student's opt-in ledger, most recent first. */

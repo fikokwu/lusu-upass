@@ -281,3 +281,72 @@ test('a cell that is already one value is left alone', () => {
   assert.deepStrictEqual(
     S.planEnrolTypeMigration_(rows(S, [mrow('501', 'Auto Enrolled', 'CA$316.00')]), cfg), []);
 });
+
+// --- clearing opt-out markers nobody can account for -----------------------
+
+const clrLoad = () => loadScope(FILES, EXPOSE.concat(
+  ['planOptOutClear_', 'currentYearOptOutIds_', 'enrolMatches_', 'deriveEnrolType_',
+   'OPTIN_ACTIONS']));
+
+test('an opt-out the ledger records is left alone', () => {
+  const S = clrLoad();
+  const cfg = S.CONFIG_();
+  // An approved opt-out is a refund somebody actually received. The dated row
+  // is the evidence, and it stands.
+  const granted = S.currentYearOptOutIds_([
+    { studentId: '500', academicYear: 2026, action: S.OPTIN_ACTIONS.OPT_OUT,
+      timestamp: new Date('2026-09-01') }
+  ], 2026);
+  const plan = S.planOptOutClear_(
+    rows(S, [mrow('500', 'Opt-Out Fee Refunded', 'CA$316.00')]), cfg, granted);
+  assert.deepStrictEqual(plan, []);
+});
+
+test('an opt-out with nothing behind it is cleared to what the levy says', () => {
+  const S = clrLoad();
+  const cfg = S.CONFIG_();
+  // Not to blank: an empty EnrolType is what the next ingest overwrites, so
+  // blanking would just become 'Auto Enrolled' on Monday by a route nobody
+  // chose. Saying it outright is the same answer, arrived at deliberately.
+  const plan = S.planOptOutClear_(rows(S, [
+    mrow('500', 'Opt-Out Fee Refunded', 'CA$316.00'),
+    mrow('501', 'Fee Removed', 'CA$0.00')
+  ]), cfg, {});
+
+  assert.deepStrictEqual(plan.map((p) => [p.studentId, p.to]),
+    [['500', 'Auto Enrolled'], ['501', 'Not Enrolled']]);
+});
+
+test('a row that is not opted out is not the clear\'s business', () => {
+  const S = clrLoad();
+  const cfg = S.CONFIG_();
+  assert.deepStrictEqual(S.planOptOutClear_(rows(S, [
+    mrow('500', 'Opt-in', 'CA$0.00'),
+    mrow('501', 'Staff', 'CA$0.00'),
+    mrow('502', 'Auto Enrolled', 'CA$316.00')
+  ]), cfg, {}), []);
+});
+
+test('a latest action of OPT_IN does not count as a granted opt-out', () => {
+  const S = clrLoad();
+  // Somebody who opted out and then paid to rejoin is not opted out at all, so
+  // their marker has nothing behind it and goes.
+  const granted = S.currentYearOptOutIds_([
+    { studentId: '500', academicYear: 2026, action: S.OPTIN_ACTIONS.OPT_OUT,
+      timestamp: new Date('2026-09-01') },
+    { studentId: '500', academicYear: 2026, action: S.OPTIN_ACTIONS.OPT_IN,
+      timestamp: new Date('2026-09-05') }
+  ], 2026);
+  assert.deepStrictEqual(granted, {});
+});
+
+test('last year\'s approval does not protect this year\'s marker', () => {
+  const S = clrLoad();
+  // The refund applied to last year's levy. This year the student is charged
+  // again and has not asked for anything.
+  const granted = S.currentYearOptOutIds_([
+    { studentId: '500', academicYear: 2025, action: S.OPTIN_ACTIONS.OPT_OUT,
+      timestamp: new Date('2025-09-01') }
+  ], 2026);
+  assert.deepStrictEqual(granted, {});
+});

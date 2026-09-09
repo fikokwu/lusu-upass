@@ -455,3 +455,139 @@ function runEnrolTypeMigration(options) {
              campus: camp.length, summary: summary };
   });
 }
+
+// --- Clearing opt-out markers nobody can account for ------------------------
+//
+// The master carries opt-out markers that no approval in this system produced.
+// An approved opt-out is a REFUND somebody actually received, and the counter
+// records it in OptInPayments with an amount, a reason and a date -- exactly
+// the way a payment is recorded. So the ledger is the evidence: a marker with a
+// dated OPT_OUT row behind it stands, and one with nothing behind it is a
+// leftover, most likely last year's.
+//
+// This matters more than it looks. EnrolType now holds one value and an
+// opt-out beats everything, so runEnrolTypeMigration() collapses those rows
+// TOWARD the marker and makes it permanent -- and staffSetEnrolType refuses to
+// touch an opted-out row, so staff cannot undo it from the app either. Run
+// this BEFORE the migration or the leftovers become the answer.
+
+var OPTOUT_CLEAR_TAB = 'OptOutClearLog';
+var OPTOUT_CLEAR_HEADERS =
+  ['Timestamp', 'AcademicYear', 'StudentID', 'Row', 'From', 'To', 'By'];
+
+/**
+ * Opt-out markers with no dated approval behind them. Pure.
+ *
+ * Cleared to what the levy says rather than to blank, for the same reason
+ * expiredOptInBecomes_ does: an empty EnrolType is what the next ingest
+ * overwrites, so blanking would just become 'Auto Enrolled' on Monday by a
+ * route nobody chose.
+ */
+function planOptOutClear_(rows, cfg, grantedThisYear) {
+  var granted = grantedThisYear || {};
+  var out = [];
+
+  (rows || []).forEach(function (r) {
+    var from = String(field_(r, cfg.COL_ENROL_TYPE) == null
+      ? '' : field_(r, cfg.COL_ENROL_TYPE)).trim();
+    if (!enrolMatches_(from, cfg.ENROL_OPTED_OUT)) return;
+
+    var id = normalizeStudentId_(field_(r, cfg.COL_STUDENT_ID));
+    if (granted[id]) return;   // a refund this system recorded; leave it alone
+
+    var to = deriveEnrolType_('', field_(r, cfg.COL_SLBUS), cfg) ||
+             cfg.ENROL_NOT_ENROLLED_TEXT;
+    if (normalize_(to) === normalize_(from)) return;
+
+    out.push({ row: r._row, studentId: id, from: from, to: to });
+  });
+
+  return out;
+}
+
+/**
+ * Clear opt-out markers the ledger cannot account for.
+ *
+ * Preview by default; apply with the exact count, the same contract as
+ * runOptInReset() and runEnrolTypeMigration().
+ *
+ * READ THE PREVIEW. Every row it lists is a student who goes back on the bus,
+ * and if any of them genuinely took a refund outside this system then clearing
+ * their marker gives them a pass they were paid out of. The ledger cannot know
+ * about an approval that never reached it -- that is precisely why this reports
+ * before it writes.
+ *
+ * @param options {{ apply?: boolean, expect?: number }}
+ */
+function runClearStaleOptOuts(options) {
+  var opts = options || {};
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var year = academicYearOf_(new Date(), cfg.ACADEMIC_YEAR_START_MONTH);
+
+  return withLock_(function () {
+    var master = getMasterSheet_();
+    var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_ENROL_TYPE,
+                                     cfg.COL_SLBUS]);
+    var granted = currentYearOptOutIds_(readOptInPayments_(), year);
+    var plan = planOptOutClear_(read.rows, cfg, granted);
+
+    var shape = plan.length + ' marker(s) with no ' + year + '-' +
+      String(year + 1).slice(2) + ' approval behind them, ' +
+      Object.keys(granted).length + ' kept (the ledger records the refund)';
+
+    if (!opts.apply) {
+      var preview = 'Stale opt-out clear PREVIEW (master untouched) — ' + shape + '.\n' +
+        '  EVERY ONE OF THESE GOES BACK ON THE BUS. If any of them really took a ' +
+        'refund outside this system, clearing it hands them a pass they were paid ' +
+        'out of — the ledger cannot know about an approval that never reached it.\n' +
+        (plan.length
+          ? '  First 5: ' + plan.slice(0, 5).map(function (p) {
+              return p.studentId + ' "' + p.from + '" -> "' + p.to + '"';
+            }).join('; ') + '\n'
+          : '') +
+        '  Apply with runClearStaleOptOuts({ apply: true, expect: ' + plan.length + ' }).';
+      console.log(preview);
+      return { applied: false, planned: plan.length,
+               kept: Object.keys(granted).length, summary: preview };
+    }
+
+    if (Number(opts.expect) !== plan.length) {
+      throw new Error('Refusing: you approved ' + opts.expect + ' row(s) but ' +
+        plan.length + ' now qualify. Re-run runClearStaleOptOuts() and check the ' +
+        'new number.');
+    }
+    if (!plan.length) {
+      return { applied: true, planned: 0, kept: Object.keys(granted).length,
+               summary: 'Stale opt-out clear: nothing to do.' };
+    }
+
+    // THE INTERLOCK. Everything above this line is a read.
+    assertWritable_(cfg.MASTER_SHEET_NAME);
+
+    var now = new Date();
+    var who = String(Session.getEffectiveUser().getEmail() || 'unknown');
+
+    // The log lands FIRST, like the reset's. It is the only record of what the
+    // marker used to say, so if it cannot be written nothing is cleared.
+    appendRows_(OPTOUT_CLEAR_TAB, OPTOUT_CLEAR_HEADERS, plan.map(function (p) {
+      return { Timestamp: now, AcademicYear: year, StudentID: p.studentId,
+               Row: p.row, From: p.from, To: p.to, By: who };
+    }));
+    SpreadsheetApp.flush();
+
+    var colIdx = col_(read.map, cfg.COL_ENROL_TYPE);
+    var range = master.getRange(2, colIdx, master.getLastRow() - 1, 1);
+    var values = range.getValues();
+    plan.forEach(function (p) { values[p.row - 2][0] = p.to; });
+    range.setValues(values);
+    SpreadsheetApp.flush();
+
+    var summary = 'Stale opt-out clear APPLIED — ' + shape + '.\n' +
+      '  Previous values are in ' + OPTOUT_CLEAR_TAB + '.\n' +
+      '  Run runActivation() next: the active count SHOULD rise by roughly this ' +
+      'many, less anyone still missing a card, a fee or a Thunder Bay campus.';
+    console.log(summary);
+    return { applied: true, planned: plan.length,
+             kept: Object.keys(granted).length, summary: summary };
+  });
+}
