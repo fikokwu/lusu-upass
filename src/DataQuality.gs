@@ -305,7 +305,42 @@ function diagnoseBadgeMismatch() {
     }
   });
 
-  var text = 'Badge comparison against ' + feed.length + ' feed entries:\n' +
+  // THE ONES ALREADY LOST, which the comparison above cannot show. Once the
+  // feed outranks a counter assignment, the write-through copies the feed's
+  // value into the master -- so master and feed agree again and the assignment
+  // that was overwritten leaves no trace in a master-vs-feed diff. Counting
+  // BadgeAssignments the master no longer reflects is the only way to see them.
+  var byFeed = {};
+  feed.forEach(function (f) {
+    var id = normalizeStudentId_(f.studentId);
+    if (id) byFeed[id] = String(f.badgeId == null ? '' : f.badgeId).trim();
+  });
+
+  var lost = [], honoured = 0, gone = 0;
+  Object.keys(assigned).forEach(function (id) {
+    var a = assigned[id];
+    var want = String(a.badgeId == null ? '' : a.badgeId).trim();
+    var m = byId[id];
+    if (!m) { gone++; return; }
+    var cur = String(field_(m, cfg.COL_BADGE_ID) == null ? '' : field_(m, cfg.COL_BADGE_ID)).trim();
+    if (cur === want) { honoured++; return; }
+    lost.push(id + ': counter assigned ' + want + ' at ' + a.assignedAt +
+      ', master now ' + cur + (byFeed[id] === cur ? ' (the FEED value)' : ''));
+  });
+
+  var tz = '(unknown)';
+  try {
+    tz = 'script ' + Session.getScriptTimeZone() +
+         ', spreadsheet ' + getSpreadsheet_().getSpreadsheetTimeZone();
+  } catch (e) { tz = 'could not read: ' + e.message; }
+
+  var text = 'Timezones: ' + tz + '\n' +
+    'Counter assignments: ' + Object.keys(assigned).length + ' total, ' +
+    honoured + ' still honoured by the master, ' + lost.length +
+    ' OVERWRITTEN, ' + gone + ' whose master row is missing\n' +
+    (lost.length ? '  overwritten:\n    ' + lost.slice(0, 15).join('\n    ') +
+      (lost.length > 15 ? '\n    ...and ' + (lost.length - 15) + ' more' : '') + '\n' : '') +
+    'Badge comparison against ' + feed.length + ' feed entries:\n' +
     '  identical: ' + same + '\n' +
     '  DIFFERENT: ' + differ + '\n' +
     '  master blank: ' + masterBlank + '\n' +

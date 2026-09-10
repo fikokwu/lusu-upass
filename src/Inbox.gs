@@ -672,3 +672,63 @@ function summariseInboxHistory_(rows, badgeCount, now, cfg, limit) {
     })
   };
 }
+
+/**
+ * Reset every stored feed date to one early instant. Preview by default.
+ *
+ * BadgeFeed.ReceivedAt was re-stamped to the current file's date on every
+ * ingest, for every student, whether or not their card had moved. So the dates
+ * in that tab do not record when a card changed -- they record when a file
+ * arrived, which is a fact about us and not about the student. Nine counter
+ * assignments have already lost to them.
+ *
+ * Undatable information should not win a recency comparison. Setting them all
+ * behind every counter assignment says exactly that: the feed's current values
+ * stand where nothing contradicts them, and a card a person actually looked at
+ * beats them. A genuine reissue still wins, because a CHANGED value takes a
+ * fresh date from that day's file -- see mergeBadgeFeed_.
+ *
+ * One-off. Once the dates mean what they say, this should never be needed again.
+ */
+function runResetFeedDates(options) {
+  var opts = options || {};
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var floor = new Date(2000, 0, 1);
+
+  return withLock_(function () {
+    var entries = readBadgeFeedEntries_();
+    var stale = entries.filter(function (e) {
+      return toTime_(e.receivedAt) > floor.getTime();
+    });
+
+    var shape = stale.length + ' of ' + entries.length + ' feed date(s) to reset';
+    if (!opts.apply) {
+      var preview = 'Feed date reset PREVIEW (nothing written) — ' + shape + '.\n' +
+        '  These dates say when a FILE arrived, not when a card changed, and a\n' +
+        '  counter assignment loses to them. Resetting puts every one behind\n' +
+        '  every assignment, so a card a person looked at wins and a genuine\n' +
+        '  reissue still takes a fresh date.\n' +
+        '  Apply with runResetFeedDates({ apply: true, expect: ' + stale.length + ' }).';
+      console.log(preview);
+      return { applied: false, planned: stale.length, summary: preview };
+    }
+
+    if (Number(opts.expect) !== stale.length) {
+      throw new Error('Refusing: you approved ' + opts.expect + ' but ' + stale.length +
+        ' now qualify. Re-run runResetFeedDates() and check the number.');
+    }
+
+    replaceRows_('BadgeFeed', BADGE_FEED_HEADERS, entries.map(function (e) {
+      return { StudentID: e.studentId, BadgeID: e.badgeId,
+               ReceivedAt: floor, MessageId: e.messageId };
+    }));
+    invalidateBadgeMap_();
+
+    var summary = 'Feed dates reset — ' + shape + '.\n' +
+      '  Card numbers are untouched; only the dates moved.\n' +
+      '  Run runActivation() next: the counter assignments that had been\n' +
+      '  overwritten should come back. Confirm with diagnoseBadgeMismatch().';
+    console.log(summary);
+    return { applied: true, planned: stale.length, summary: summary };
+  });
+}

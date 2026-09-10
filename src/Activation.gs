@@ -845,14 +845,25 @@ var BADGE_ASSIGNMENT_HEADERS =
  * physically had the card in their hand for one of those two records.
  * Undated records lose to dated ones — see toTime_.
  */
-function mergeBadgeSources_(feedEntries, assignments) {
+function mergeBadgeSources_(feedEntries, assignments, cfg) {
+  var conf = cfg || CONFIG_();
   var best = {};
-  var counts = { feed: 0, counter: 0, superseded: 0 };
+  var counts = { feed: 0, counter: 0, superseded: 0, implausible: 0 };
 
   function consider(rawId, badgeId, at, source) {
     var id = normalizeStudentId_(rawId);
     var badge = String(badgeId == null ? '' : badgeId).trim();
     if (!id || !badge) return;
+
+    // A badge the export would reject must not win here either. One student
+    // carries a counter assignment of '0' -- however it got recorded, letting
+    // it outrank a real card would displace a working credential with one that
+    // cannot be sent, and the student would go inactive as BADGE_NOT_PLAUSIBLE
+    // holding a card that had been fine. Skipped, so the other source stands.
+    if (!isPlausibleBadgeId_(badge, conf.MIN_BADGE_DIGITS, conf.MAX_BADGE_DIGITS)) {
+      counts.implausible++;
+      return;
+    }
 
     var t = toTime_(at);
     var held = best[id];
@@ -927,7 +938,8 @@ function readBadgeFeedEntries_() {
  * feed-only lookup, which saw half the truth the moment staff could assign.
  */
 function readEffectiveBadges_() {
-  return mergeBadgeSources_(readBadgeFeedEntries_(), readBadgeAssignmentRows_()).byId;
+  return mergeBadgeSources_(readBadgeFeedEntries_(), readBadgeAssignmentRows_(),
+                            CONFIG_()).byId;
 }
 
 /**

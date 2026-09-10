@@ -533,7 +533,35 @@ test('the write-through preview NAMES the badges it refused', () => {
   const r = S.runBadgeWriteThrough();          // preview: writes nothing
   assert.strictEqual(r.applied, false);
   assert.strictEqual(r.planned, 1, 'only the well-formed badge is written');
-  assert.strictEqual(r.rejected.length, 1);
-  assert.match(r.summary, /refused/);
-  assert.match(r.summary, /500 -> "N\/A"/, 'the student and the value, not a count');
+
+  // Nothing is REFUSED here any more, and that is the improvement: an
+  // unusable badge is now dropped by mergeBadgeSources_ before it can reach
+  // the master at all, so it never becomes this function's problem.
+  // planBadgeWriteThrough_'s own guard stays as the second line and is tested
+  // directly above.
+  assert.strictEqual(r.rejected.length, 0);
+});
+
+test('a badge the export would reject never wins the merge', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['mergeBadgeSources_']));
+  const cfg = S.CONFIG_();
+  // A counter assignment of '0' exists in the live data. Letting it outrank a
+  // real card would displace a working credential with one that cannot be
+  // sent, and the student would go inactive holding a card that had been fine.
+  const merged = S.mergeBadgeSources_(
+    [{ studentId: '500', badgeId: '49093', receivedAt: new Date('2026-01-01') }],
+    [{ studentId: '500', badgeId: '0', assignedAt: new Date('2026-09-08') }],
+    cfg);
+
+  assert.strictEqual(merged.byId['500'], '49093', 'the valid card stands');
+  assert.strictEqual(merged.counts.implausible, 1);
+});
+
+test('a valid counter card still beats an older feed entry', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['mergeBadgeSources_']));
+  const merged = S.mergeBadgeSources_(
+    [{ studentId: '500', badgeId: '25220', receivedAt: new Date('2026-01-01') }],
+    [{ studentId: '500', badgeId: '43593', assignedAt: new Date('2026-09-08') }],
+    S.CONFIG_());
+  assert.strictEqual(merged.byId['500'], '43593');
 });
