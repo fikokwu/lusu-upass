@@ -404,41 +404,28 @@ function staffBadgeFeed() {
  * applying them after filtering is the same answer for a fraction of the work.
  */
 function staffLookup(query) {
-  var t = [], whole = Date.now(), mark = function (label, fn) {
-    var t0 = Date.now(); var out = fn(); t.push(label + ' ' + (Date.now() - t0)); return out;
-  };
-
-  mark('auth', function () { return currentStaff_(); });
-  var cfg = mark('config', function () {
-    return requireConfig_(['MASTER_SPREADSHEET_ID']);
-  });
+  currentStaff_();
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
 
   var q = String(query == null ? '' : query).trim();
   if (!q) return { matches: [], truncated: false, total: 0 };
 
-  var master = mark('open', function () { return getMasterSheet_(); });
-  var found = mark('find', function () { return findMasterRows_(master, q, cfg); });
+  var master = getMasterSheet_();
+  var found = findMasterRows_(master, q, cfg);
   if (!found.rows.length) {
-    console.log('staffLookup ' + (Date.now() - whole) + 'ms (no match) — ' + t.join(', '));
     return { matches: [], truncated: found.truncated, total: found.total };
   }
 
-  var badges = mark('badges', function () { return cachedEffectiveBadges_(); });
-  var absent = mark('absence', function () { return readNotCurrentIds_(); });
-
   // Only now, and only for what matched.
-  var rows = mark('overlay', function () {
-    return applyNotCurrentOverlay_(
-      applyBadgeFeedOverlay_(found.rows, badges, cfg).rows, absent, cfg).rows;
-  });
-  var out = mark('describe', function () {
-    return rows.map(function (r) { return describeStudent_(r, cfg); });
-  });
+  var rows = applyNotCurrentOverlay_(
+    applyBadgeFeedOverlay_(found.rows, cachedEffectiveBadges_(), cfg).rows,
+    readNotCurrentIds_(), cfg).rows;
 
-  console.log('staffLookup ' + (Date.now() - whole) + 'ms — ' + t.join(', ') +
-    ' (' + found.total + ' match)');
-
-  return { matches: out, truncated: found.truncated, total: found.total };
+  return {
+    matches: rows.map(function (r) { return describeStudent_(r, cfg); }),
+    truncated: found.truncated,
+    total: found.total
+  };
 }
 
 var BADGE_MAP_KEY_ = 'upass.badgemap';
@@ -624,9 +611,7 @@ function invalidateSearchIndex_() {
  * trip rather than fifty.
  */
 function findMasterRows_(sheet, query, cfg) {
-  var t0 = Date.now();
   var index = readSearchIndex_(sheet, cfg);
-  var tIndex = Date.now() - t0;
   if (!index.rows.length) return { rows: [], truncated: false, total: 0 };
 
   var idKey = normalize_(cfg.COL_STUDENT_ID);
@@ -641,13 +626,8 @@ function findMasterRows_(sheet, query, cfg) {
   // One matcher, wherever the rows came from.
   var found = staffSearchRows_(slim, query, cfg);
   var hitRows = found.matches.map(function (r) { return r._row; });
-  if (!hitRows.length) {
-    console.log('  findMasterRows_ — index ' + tIndex + 'ms' +
-      (index.cached ? ' (cached)' : ' (rebuilt)') + ', no match');
-    return { rows: [], truncated: false, total: 0 };
-  }
+  if (!hitRows.length) return { rows: [], truncated: false, total: 0 };
 
-  var t1 = Date.now();
   var map = index.map;
   var width = 0;
   Object.keys(map).forEach(function (k) { if (map[k] > width) width = map[k]; });
@@ -675,9 +655,6 @@ function findMasterRows_(sheet, query, cfg) {
     invalidateSearchIndex_();
     return findMasterRows_(sheet, query, cfg);
   }
-
-  console.log('  findMasterRows_ — index ' + tIndex + 'ms' +
-    (index.cached ? ' (cached)' : ' (rebuilt)') + ', rows ' + (Date.now() - t1) + 'ms');
 
   return { rows: rows, map: map, truncated: found.truncated, total: found.total };
 }
