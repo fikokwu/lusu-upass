@@ -14,8 +14,8 @@
 /**
  * How often the whole chain runs.
  *
- * HOURLY, because the chain is the only path from the master into the file
- * Transit reads. buildExport() reads the Badges tab rather than recomputing,
+ * EVERY 30 MINUTES, because the chain is the only path from the master into the
+ * file Transit reads. buildExport() reads the Badges tab rather than recomputing,
  * so nothing a person does — a payment at the counter, a card issued, an
  * opt-in — reaches a bus until runActivation() has run again. On a daily
  * pipeline a fee taken at 10am was invisible until the following morning while
@@ -27,9 +27,16 @@
  * filling ExportHistory with identical rows.
  *
  * The badge feed is NOT in here. It arrives once a day and has nothing to do
- * with why this runs hourly -- see BADGE_FEED_HOURS.
+ * with why this runs often -- see BADGE_FEED_HOURS.
+ *
+ * MINUTES rather than hours, because Apps Script's everyMinutes() takes only
+ * 1, 5, 10, 15 or 30 and everyHours() cannot express a half hour at all. Any
+ * other value is rejected at install time rather than silently rounded.
  */
-var PIPELINE_EVERY_HOURS = 1;
+var PIPELINE_EVERY_MINUTES = 30;
+
+/** What ScriptApp.everyMinutes() will actually accept. */
+var VALID_MINUTE_INTERVALS_ = [1, 5, 10, 15, 30];
 
 /**
  * When to look for the card office's file. TSC sends it daily at 08:30.
@@ -225,7 +232,13 @@ function installTriggers() {
   var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
   var removed = removeTriggers();
 
-  ScriptApp.newTrigger('runPipeline').timeBased().everyHours(PIPELINE_EVERY_HOURS).create();
+  if (VALID_MINUTE_INTERVALS_.indexOf(PIPELINE_EVERY_MINUTES) === -1) {
+    throw new Error('PIPELINE_EVERY_MINUTES is ' + PIPELINE_EVERY_MINUTES +
+      '. Apps Script accepts only ' + VALID_MINUTE_INTERVALS_.join(', ') +
+      ' — anything else is refused here rather than installed as something else.');
+  }
+  ScriptApp.newTrigger('runPipeline').timeBased()
+    .everyMinutes(PIPELINE_EVERY_MINUTES).create();
   DAILY_JOBS.forEach(function (j) {
     ScriptApp.newTrigger(j.handler).timeBased().atHour(j.hour).everyDays(1).create();
   });
@@ -239,7 +252,7 @@ function installTriggers() {
 
   var who = String(Session.getEffectiveUser().getEmail() || 'unknown');
   var lines = ['Triggers installed as ' + who + ' (they run as this account).',
-               '  runPipeline every ' + PIPELINE_EVERY_HOURS + ' hour(s) ' +
+               '  runPipeline every ' + PIPELINE_EVERY_MINUTES + ' minute(s) ' +
                '(write-through -> activation -> build/send)'];
   lines.push('  runBadgeFeedIngest at ' + BADGE_FEED_HOURS.join(' and '));
   DAILY_JOBS.forEach(function (j) { lines.push('  ' + j.handler + ' at ' + j.hour); });
@@ -256,7 +269,7 @@ function installTriggers() {
       'current and nothing is transmitted. Set DRY_RUN false in Script Properties ' +
       'when Phase 5 is approved.'
     : 'WARNING: DRY_RUN is FALSE, so the pipeline transmits at the end of every ' +
-      'run — every ' + PIPELINE_EVERY_HOURS + ' hour(s). Confirm the LEGACY ' +
+      'run — every ' + PIPELINE_EVERY_MINUTES + ' minute(s). Confirm the LEGACY ' +
       'send trigger is switched off — two systems writing the same filename to ' +
       'the same drop is worse than either sending alone.');
 

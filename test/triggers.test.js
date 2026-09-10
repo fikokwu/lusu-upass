@@ -12,7 +12,7 @@ const assert = require('node:assert');
 const { loadScope, defaultStubs } = require('./_harness');
 
 const FILES = ['src/Util.gs', 'src/Config.gs', 'src/Triggers.gs'];
-const EXPOSE = ['MANAGED_HANDLERS', 'WEEKLY_INGEST', 'PIPELINE_EVERY_HOURS',
+const EXPOSE = ['MANAGED_HANDLERS', 'WEEKLY_INGEST', 'PIPELINE_EVERY_MINUTES', 'VALID_MINUTE_INTERVALS_',
                 'BADGE_FEED_HOURS', 'DAILY_JOBS', 'installTriggers'];
 
 function withScriptApp() {
@@ -27,6 +27,7 @@ function withScriptApp() {
         atHour: () => t,
         everyDays: () => t,
         everyHours: () => t,
+        everyMinutes: () => t,
         onWeekDay: () => t,
         create: () => { created.push(handler); }
       };
@@ -70,11 +71,20 @@ test('sendExport is no longer its own trigger, but is still removable', () => {
     'a handler we once installed must remain removable');
 });
 
-test('the pipeline runs hourly, and is the only path to Transit', () => {
+test('the pipeline runs every 30 minutes, and is the only path to Transit', () => {
   const { S, created } = withScriptApp();
-  assert.strictEqual(S.PIPELINE_EVERY_HOURS, 1);
+  assert.strictEqual(S.PIPELINE_EVERY_MINUTES, 30);
   S.installTriggers();
   assert.strictEqual(created.filter((h) => h === 'runPipeline').length, 1);
+});
+
+test('an interval Apps Script cannot express is refused, not rounded', () => {
+  const { S } = withScriptApp();
+  // everyMinutes() takes only 1, 5, 10, 15 or 30. A 20 would otherwise be
+  // installed as something else and the schedule would quietly not be what the
+  // constant says.
+  assert.ok(S.VALID_MINUTE_INTERVALS_.includes(S.PIPELINE_EVERY_MINUTES),
+    'the configured interval must be one Apps Script accepts');
 });
 
 test('the registrar ingest runs three times Monday and once Tuesday', () => {
