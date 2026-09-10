@@ -527,6 +527,20 @@ function matchBadges_(feedRows, masterRows, cfg) {
     }
   });
 
+  // TEMPORARY. Seven thousand "replacements" a run against four unchanged says
+  // these two are not the same KIND of value, not that seven thousand cards
+  // were reissued overnight. Types and raw forms, because '39070' and 39070
+  // and ' 39070' all look identical in a log line.
+  if (result.replacements.length > 100) {
+    console.log('matchBadges_ sample of ' + result.replacements.length +
+      ' replacement(s): ' + result.replacements.slice(0, 5).map(function (x) {
+        var m = byId[x.studentId];
+        var raw = field_(m, cfg.COL_BADGE_ID);
+        return x.studentId + ' master=' + JSON.stringify(raw) + ' (' + typeof raw +
+               ') feed=' + JSON.stringify(x.badgeId);
+      }).join(' | '));
+  }
+
   return result;
 }
 

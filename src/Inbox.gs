@@ -269,9 +269,27 @@ function mergeBadgeFeed_(existing, incoming) {
     if (!id) return;
     var prev = byId[id];
     var next = String(e.badgeId == null ? '' : e.badgeId).trim();
-    if (!prev) added++;
-    else if (prev.badgeId === next) { unchanged++; }
-    else changed++;
+    if (!prev) { added++; put(e); return; }
+
+    if (prev.badgeId === next) {
+      // SAME CARD, SO NOT NEWS, AND THE DATE MUST NOT MOVE.
+      //
+      // ReceivedAt is what mergeBadgeSources_ weighs against the counter's
+      // assignedAt. Re-stamping it every morning made a year-old card look
+      // like today's information, so every card corrected at the counter was
+      // overwritten by the next day's file -- while the student stood there
+      // holding the card we had just been told about.
+      //
+      // The file repeating itself says nothing new. The date stays at the last
+      // time this card actually changed, which is what it always meant.
+      unchanged++;
+      return;
+    }
+
+    // A DIFFERENT card is real news -- the card office reissued one -- and it
+    // takes the new date and wins on recency, which is how a replacement
+    // issued at the library still reaches the bus.
+    changed++;
     put(e);
   });
 

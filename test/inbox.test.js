@@ -376,3 +376,70 @@ test('a BLOCKED message is retried once the setting is fixed', () => {
   // Never seen at all.
   assert.strictEqual(S.shouldRetryInboxMessage_(undefined), true);
 });
+
+// --- the feed repeating itself is not news ---------------------------------
+
+test('an unchanged card keeps its original date, not today\'s', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['mergeBadgeFeed_']));
+  const old = new Date('2026-01-15T09:00:00Z');
+  const today = new Date('2026-09-10T09:00:00Z');
+
+  const merged = S.mergeBadgeFeed_(
+    [{ studentId: '500', badgeId: '35519', receivedAt: old, messageId: 'm1' }],
+    [{ studentId: '500', badgeId: '35519', receivedAt: today, messageId: 'm2' }]);
+
+  assert.strictEqual(merged.unchanged, 1);
+  assert.strictEqual(merged.entries[0].receivedAt.getTime(), old.getTime(),
+    'the same card arriving again says nothing new, so the date must not move');
+});
+
+test('a changed card takes the new date, so a reissue still wins', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['mergeBadgeFeed_']));
+  const old = new Date('2026-01-15T09:00:00Z');
+  const today = new Date('2026-09-10T09:00:00Z');
+
+  const merged = S.mergeBadgeFeed_(
+    [{ studentId: '500', badgeId: '35519', receivedAt: old, messageId: 'm1' }],
+    [{ studentId: '500', badgeId: '44444', receivedAt: today, messageId: 'm2' }]);
+
+  assert.strictEqual(merged.changed, 1);
+  assert.strictEqual(merged.entries[0].badgeId, '44444');
+  assert.strictEqual(merged.entries[0].receivedAt.getTime(), today.getTime());
+});
+
+test('a card corrected at the counter survives the next morning\'s file', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['mergeBadgeFeed_', 'mergeBadgeSources_']));
+  const januaryFile = new Date('2026-01-15T09:00:00Z');
+  const counterFix = new Date('2026-09-09T14:00:00Z');
+  const nextMorning = new Date('2026-09-10T09:00:00Z');
+
+  // The feed has been repeating a stale card since January. A staff member saw
+  // the physical card yesterday and corrected it. This morning's file says the
+  // same stale thing it has said all year.
+  const feed = S.mergeBadgeFeed_(
+    [{ studentId: '500', badgeId: '35519', receivedAt: januaryFile, messageId: 'm1' }],
+    [{ studentId: '500', badgeId: '35519', receivedAt: nextMorning, messageId: 'm2' }]);
+
+  const merged = S.mergeBadgeSources_(feed.entries,
+    [{ studentId: '500', badgeId: '77777', assignedAt: counterFix }]);
+
+  assert.strictEqual(merged.byId['500'], '77777',
+    'the counter saw the card; the file only repeated itself');
+});
+
+test('but a genuine reissue still beats the counter', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['mergeBadgeFeed_', 'mergeBadgeSources_']));
+  const counterFix = new Date('2026-09-09T14:00:00Z');
+  const nextMorning = new Date('2026-09-10T09:00:00Z');
+
+  // The library issued a replacement after the counter's correction.
+  const feed = S.mergeBadgeFeed_(
+    [{ studentId: '500', badgeId: '35519', receivedAt: new Date('2026-01-15'), messageId: 'm1' }],
+    [{ studentId: '500', badgeId: '88888', receivedAt: nextMorning, messageId: 'm2' }]);
+
+  const merged = S.mergeBadgeSources_(feed.entries,
+    [{ studentId: '500', badgeId: '77777', assignedAt: counterFix }]);
+
+  assert.strictEqual(merged.byId['500'], '88888',
+    'a card that actually changed is news, and the student is carrying it');
+});
