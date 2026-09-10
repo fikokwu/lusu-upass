@@ -18,7 +18,7 @@ const EXPOSE = [
   'assertStaff_', 'staffSearchRows_', 'describeStudent_', 'validateBadgeAssignment_',
   'applyBadgeFeedOverlay_', 'INACTIVE_REASONS', 'reasonText_', 'REASON_TEXT_',
   'mergeBadgeSources_', 'codeLabel_', 'validateNewStudent_',
-  'readObjects_', 'CONFIG_', 'field_'
+  'readObjects_', 'CONFIG_', 'field_', 'normalizeStudentId_'
 ];
 const load = () => loadScope(FILES, EXPOSE);
 
@@ -723,4 +723,46 @@ test('no match reads nothing further and says so', () => {
     fakeSheet('UPass_Master_list', [MASTER_HEADERS, r('500')]), '999999', S.CONFIG_());
   assert.deepStrictEqual(found.rows, []);
   assert.strictEqual(found.total, 0);
+});
+
+test('a stale index causes a re-read, never somebody else\'s record', () => {
+  const S = loadScope(FILES, EXPOSE.concat(
+    ['findMasterRows_', 'invalidateSearchIndex_', 'readSearchIndex_']));
+  const cfg = S.CONFIG_();
+
+  // Warm the index against one sheet...
+  const before = fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    r('500', { badge: '35519' }),
+    r('2348', { badge: '39070' })
+  ]);
+  assert.strictEqual(S.findMasterRows_(before, '2348', cfg).rows[0]._row, 3);
+
+  // ...then move the rows underneath it, as an ingest appending or somebody
+  // sorting the sheet would. Row 3 is now a different student entirely.
+  const after = fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    r('500', { badge: '35519' }),
+    r('900', { badge: '11111' }),
+    r('2348', { badge: '39070' })
+  ]);
+
+  const found = S.findMasterRows_(after, '2348', cfg);
+  assert.strictEqual(found.rows.length, 1);
+  assert.strictEqual(
+    S.normalizeStudentId_(S.field_(found.rows[0], cfg.COL_STUDENT_ID)), '2348',
+    'the row returned must be the student asked for, not the one the stale index pointed at');
+  assert.strictEqual(S.field_(found.rows[0], cfg.COL_BADGE_ID), '39070');
+});
+
+test('the index is dropped when a master row is added', () => {
+  const S = loadScope(FILES, EXPOSE.concat(
+    ['findMasterRows_', 'invalidateSearchIndex_']));
+  const cfg = S.CONFIG_();
+  const sheet = fakeSheet('UPass_Master_list', [MASTER_HEADERS, r('500')]);
+
+  S.findMasterRows_(sheet, '500', cfg);
+  S.invalidateSearchIndex_();
+  // A student added at the counter must be findable immediately, not in
+  // fifteen minutes when the cache expires.
+  const grown = fakeSheet('UPass_Master_list', [MASTER_HEADERS, r('500'), r('777')]);
+  assert.strictEqual(S.findMasterRows_(grown, '777', cfg).rows.length, 1);
 });

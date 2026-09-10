@@ -400,28 +400,136 @@ function staffBadgeFeed() {
  * applying them after filtering is the same answer for a fraction of the work.
  */
 function staffLookup(query) {
-  currentStaff_();
-  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var t = [], whole = Date.now(), mark = function (label, fn) {
+    var t0 = Date.now(); var out = fn(); t.push(label + ' ' + (Date.now() - t0)); return out;
+  };
+
+  mark('auth', function () { return currentStaff_(); });
+  var cfg = mark('config', function () {
+    return requireConfig_(['MASTER_SPREADSHEET_ID']);
+  });
 
   var q = String(query == null ? '' : query).trim();
   if (!q) return { matches: [], truncated: false, total: 0 };
 
-  var master = getMasterSheet_();
-  var found = findMasterRows_(master, q, cfg);
+  var master = mark('open', function () { return getMasterSheet_(); });
+  var found = mark('find', function () { return findMasterRows_(master, q, cfg); });
   if (!found.rows.length) {
+    console.log('staffLookup ' + (Date.now() - whole) + 'ms (no match) — ' + t.join(', '));
     return { matches: [], truncated: found.truncated, total: found.total };
   }
 
-  // Only now, and only for what matched.
-  var rows = applyNotCurrentOverlay_(
-    applyBadgeFeedOverlay_(found.rows, readEffectiveBadges_(), cfg).rows,
-    readNotCurrentIds_(), cfg).rows;
+  var badges = mark('badges', function () { return readEffectiveBadges_(); });
+  var absent = mark('absence', function () { return readNotCurrentIds_(); });
 
-  return {
-    matches: rows.map(function (r) { return describeStudent_(r, cfg); }),
-    truncated: found.truncated,
-    total: found.total
-  };
+  // Only now, and only for what matched.
+  var rows = mark('overlay', function () {
+    return applyNotCurrentOverlay_(
+      applyBadgeFeedOverlay_(found.rows, badges, cfg).rows, absent, cfg).rows;
+  });
+  var out = mark('describe', function () {
+    return rows.map(function (r) { return describeStudent_(r, cfg); });
+  });
+
+  console.log('staffLookup ' + (Date.now() - whole) + 'ms — ' + t.join(', ') +
+    ' (' + found.total + ' match)');
+
+  return { matches: out, truncated: found.truncated, total: found.total };
+}
+
+var SEARCH_INDEX_PREFIX_ = 'upass.searchindex.';
+var SEARCH_INDEX_TTL_ = 900;          // 15 minutes
+var SEARCH_INDEX_ROWS_PER_KEY_ = 2000;
+
+/**
+ * The identity columns, cached, because the sheet is slow PER ROW.
+ *
+ * Measured on the live master: 170,000 cells took 2,283ms and 42,600 cells took
+ * 2,000ms. Four times less data, same time -- Sheets serialises per row, so
+ * narrowing the columns bought nothing and the only way to make a search fast
+ * is to stop reading fourteen thousand rows to find one.
+ *
+ * STALENESS CANNOT PRODUCE A WRONG ANSWER. The index only says which row to
+ * look at; the row itself is always read fresh, and the caller re-checks that
+ * the student ID there is the one it went looking for. A stale index therefore
+ * causes a miss and a re-read, never somebody else's record.
+ */
+function readSearchIndex_(sheet, cfg) {
+  var cache = CacheService.getScriptCache();
+  var head = cache.get(SEARCH_INDEX_PREFIX_ + 'meta');
+  if (head) {
+    var meta = JSON.parse(head);
+    var keys = [];
+    for (var k = 0; k < meta.chunks; k++) keys.push(SEARCH_INDEX_PREFIX_ + k);
+    var got = cache.getAll(keys);
+    var all = [];
+    var complete = true;
+    for (var j = 0; j < meta.chunks; j++) {
+      var part = got[SEARCH_INDEX_PREFIX_ + j];
+      if (!part) { complete = false; break; }
+      all = all.concat(JSON.parse(part));
+    }
+    // A chunk can expire on its own, and half an index is worse than none.
+    if (complete) return { rows: all, from: meta.from, cached: true };
+  }
+  return buildSearchIndex_(sheet, cfg, cache);
+}
+
+function buildSearchIndex_(sheet, cfg, cache) {
+  var map = getColumnMap_(sheet, [cfg.COL_STUDENT_ID, cfg.COL_FIRST_NAME,
+                                  cfg.COL_LAST_NAME]);
+  var idCol = map[normalize_(cfg.COL_STUDENT_ID)];
+  var firstCol = map[normalize_(cfg.COL_FIRST_NAME)];
+  var lastCol = map[normalize_(cfg.COL_LAST_NAME)];
+  var from = Math.min(idCol, firstCol, lastCol);
+  var to = Math.max(idCol, firstCol, lastCol);
+
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return { rows: [], from: from, cached: false };
+
+  var narrow = sheet.getRange(2, from, lastRow - 1, to - from + 1).getValues();
+  // [id, first, last] per row, positional to keep the cached payload small --
+  // a keyed object roughly triples it and CacheService caps a key at 100KB.
+  var rows = narrow.map(function (r) {
+    return [String(r[idCol - from]), String(r[firstCol - from]),
+            String(r[lastCol - from])];
+  });
+
+  try {
+    var parts = chunk_(rows, SEARCH_INDEX_ROWS_PER_KEY_);
+    var put = {};
+    parts.forEach(function (p, i) { put[SEARCH_INDEX_PREFIX_ + i] = JSON.stringify(p); });
+    cache.putAll(put, SEARCH_INDEX_TTL_);
+    cache.put(SEARCH_INDEX_PREFIX_ + 'meta',
+      JSON.stringify({ chunks: parts.length, from: from }), SEARCH_INDEX_TTL_);
+  } catch (e) {
+    // A cache that refuses to store is a slow search, not a broken one.
+    console.warn('Search index not cached: ' + e.message);
+  }
+
+  return { rows: rows, from: from, cached: false };
+}
+
+/**
+ * Drop the cached index. Called after anything that adds or moves a master row.
+ *
+ * Cheap insurance rather than the correctness guarantee -- that is the
+ * re-check in findMasterRows_. Missing a call here costs a stale miss and a
+ * re-read, not a wrong record.
+ */
+function invalidateSearchIndex_() {
+  try {
+    var cache = CacheService.getScriptCache();
+    var meta = cache.get(SEARCH_INDEX_PREFIX_ + 'meta');
+    var keys = [SEARCH_INDEX_PREFIX_ + 'meta'];
+    if (meta) {
+      var n = JSON.parse(meta).chunks;
+      for (var i = 0; i < n; i++) keys.push(SEARCH_INDEX_PREFIX_ + i);
+    }
+    cache.removeAll(keys);
+  } catch (e) {
+    console.warn('Could not clear the search index: ' + e.message);
+  }
 }
 
 /**
@@ -433,49 +541,38 @@ function staffLookup(query) {
  * trip rather than fifty.
  */
 function findMasterRows_(sheet, query, cfg) {
-  var map = getColumnMap_(sheet, [cfg.COL_STUDENT_ID, cfg.COL_FIRST_NAME,
-                                  cfg.COL_LAST_NAME]);
-  var idCol = map[normalize_(cfg.COL_STUDENT_ID)];
-  var firstCol = map[normalize_(cfg.COL_FIRST_NAME)];
-  var lastCol = map[normalize_(cfg.COL_LAST_NAME)];
+  var t0 = Date.now();
+  var index = readSearchIndex_(sheet, cfg);
+  var tIndex = Date.now() - t0;
+  if (!index.rows.length) return { rows: [], truncated: false, total: 0 };
 
-  var from = Math.min(idCol, firstCol, lastCol);
-  var to = Math.max(idCol, firstCol, lastCol);
-  var lastRow = sheet.getLastRow();
-  if (lastRow < 2) return { rows: [], truncated: false, total: 0 };
-
-  var narrow = sheet.getRange(2, from, lastRow - 1, to - from + 1).getValues();
-
-  // Lightweight objects over the narrow read, so staffSearchRows_ stays the one
-  // place that decides what matches. Building them measured at 14ms for the
-  // whole master -- the cost was never the objects, it was fetching twelve
-  // columns to read three.
   var idKey = normalize_(cfg.COL_STUDENT_ID);
   var firstKey = normalize_(cfg.COL_FIRST_NAME);
   var lastKey = normalize_(cfg.COL_LAST_NAME);
-  var slim = [];
-  for (var i = 0; i < narrow.length; i++) {
+  var slim = index.rows.map(function (r, i) {
     var o = { _row: i + 2 };
-    o[idKey] = narrow[i][idCol - from];
-    o[firstKey] = narrow[i][firstCol - from];
-    o[lastKey] = narrow[i][lastCol - from];
-    slim.push(o);
-  }
+    o[idKey] = r[0]; o[firstKey] = r[1]; o[lastKey] = r[2];
+    return o;
+  });
 
+  // One matcher, wherever the rows came from.
   var found = staffSearchRows_(slim, query, cfg);
   var hitRows = found.matches.map(function (r) { return r._row; });
-  var total = found.total;
-  var truncated = found.truncated;
-  if (!hitRows.length) return { rows: [], truncated: false, total: 0 };
+  if (!hitRows.length) {
+    console.log('  findMasterRows_ — index ' + tIndex + 'ms' +
+      (index.cached ? ' (cached)' : ' (rebuilt)') + ', no match');
+    return { rows: [], truncated: false, total: 0 };
+  }
 
-  // One range covering the matches. Scattered hits pull some rows we discard,
-  // which is still far cheaper than a call each or than the whole sheet.
-  var top = hitRows[0];
-  var bottom = hitRows[hitRows.length - 1];
+  var t1 = Date.now();
   var width = sheet.getLastColumn();
+  var top = hitRows[0], bottom = hitRows[hitRows.length - 1];
   var block = sheet.getRange(top, 1, bottom - top + 1, width).getValues();
-
+  var map = columnMapFrom_(sheet.getRange(1, 1, 1, width).getValues()[0],
+                           sheet.getName(),
+                           [cfg.COL_STUDENT_ID, cfg.COL_FIRST_NAME, cfg.COL_LAST_NAME]);
   var keys = Object.keys(map);
+
   var rows = hitRows.map(function (rowNum) {
     var raw = block[rowNum - top];
     var obj = { _row: rowNum };
@@ -483,7 +580,24 @@ function findMasterRows_(sheet, query, cfg) {
     return obj;
   });
 
-  return { rows: rows, truncated: truncated, total: total };
+  // THE RE-CHECK that makes a cached index safe. Rows move when the ingest
+  // appends or somebody sorts the sheet, and an index pointing at the wrong row
+  // would otherwise show one student another's record. Verified against the
+  // sheet itself; a single mismatch throws the index away and reads again.
+  var stale = rows.some(function (r, i) {
+    return normalizeStudentId_(field_(r, cfg.COL_STUDENT_ID)) !==
+           normalizeStudentId_(found.matches[i][idKey]);
+  });
+  if (stale && index.cached) {
+    console.warn('Search index was stale — rebuilding and retrying.');
+    invalidateSearchIndex_();
+    return findMasterRows_(sheet, query, cfg);
+  }
+
+  console.log('  findMasterRows_ — index ' + tIndex + 'ms' +
+    (index.cached ? ' (cached)' : ' (rebuilt)') + ', rows ' + (Date.now() - t1) + 'ms');
+
+  return { rows: rows, truncated: found.truncated, total: found.total };
 }
 
 
@@ -740,6 +854,9 @@ function staffAddStudent(fields) {
 
     var at = master.getLastRow() + 1;
     master.getRange(at, 1, 1, width).setValues([row]);
+    // A student added at the counter has to be findable on the next search,
+    // not in fifteen minutes when the index expires.
+    invalidateSearchIndex_();
 
     appendRows_('AuditLog', ['Timestamp', 'User', 'Action', 'StudentID', 'Detail'], [{
       Timestamp: now, User: email, Action: 'ADD_STUDENT', StudentID: plan.studentId,

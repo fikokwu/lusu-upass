@@ -14,7 +14,25 @@ const path = require('node:path');
 const defaultStubs = () => ({
   PropertiesService: { getScriptProperties: () => ({ getProperties: () => ({}) }) },
   SpreadsheetApp: { openById: () => { throw new Error('SpreadsheetApp not stubbed for this test'); } },
-  LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) }
+  LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+  // An in-memory stand-in. Real CacheService is best-effort and may return
+  // nothing at any time, which the code has to cope with anyway.
+  CacheService: (() => {
+    const store = new Map();
+    const c = {
+      get: (k) => (store.has(k) ? store.get(k) : null),
+      put: (k, v) => { store.set(k, v); },
+      putAll: (obj) => { Object.keys(obj).forEach((k) => store.set(k, obj[k])); },
+      getAll: (keys) => {
+        const out = {};
+        keys.forEach((k) => { if (store.has(k)) out[k] = store.get(k); });
+        return out;
+      },
+      remove: (k) => { store.delete(k); },
+      removeAll: (keys) => { keys.forEach((k) => store.delete(k)); }
+    };
+    return { getScriptCache: () => c, getUserCache: () => c };
+  })()
 });
 
 /**

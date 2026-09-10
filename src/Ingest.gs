@@ -637,6 +637,10 @@ function applyIngestPlan_(plan, cfg, sheet) {
       return row;
     });
     sheet.getRange(sheet.getLastRow() + 1, 1, matrix.length, width).setValues(matrix);
+    // Rows the cached search index has never seen, and the ingest is exactly
+    // when a student first appears. This function only ever writes the master
+    // — it asserts as much on its first line.
+    invalidateSearchIndex_();
     written.added = matrix.length;
   }
 
