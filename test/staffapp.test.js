@@ -679,3 +679,48 @@ test('the form can only offer values the validator accepts', () => {
         level: l.code }, [], cfg).level, l.code);
   });
 });
+
+// --- the search reads three columns, not twelve ----------------------------
+
+test('a student-number search returns the whole row from a narrow read', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['findMasterRows_']));
+  const cfg = S.CONFIG_();
+  const sheet = fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    r('500', { badge: '35519' }),
+    r('2348', { slbus: 'CA$282.00', badge: '39070' }),
+    r('900')
+  ]);
+
+  const found = S.findMasterRows_(sheet, '0002348', cfg);
+  assert.strictEqual(found.total, 1);
+  assert.strictEqual(found.rows.length, 1);
+  assert.strictEqual(found.rows[0]._row, 3, 'the sheet row, not the index');
+  // Matching reads three columns; what comes back must still be the full row,
+  // because describeStudent_ needs the fee, the campus and the card.
+  assert.strictEqual(S.field_(found.rows[0], cfg.COL_BADGE_ID), '39070');
+  assert.strictEqual(S.field_(found.rows[0], cfg.COL_SLBUS), 'CA$282.00');
+});
+
+test('a name search returns every match, each with its own row number', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['findMasterRows_']));
+  const cfg = S.CONFIG_();
+  const sheet = fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    r('1', { last: 'Doe' }),
+    r('2', { last: 'Smith' }),
+    r('3', { last: 'Doe', badge: '11111' })
+  ]);
+
+  const found = S.findMasterRows_(sheet, 'doe', cfg);
+  assert.deepStrictEqual(found.rows.map((x) => x._row), [2, 4]);
+  // The block read spans rows 2-4 and row 3 is discarded — the rows that come
+  // back must be the matched ones, not the span.
+  assert.strictEqual(S.field_(found.rows[1], cfg.COL_BADGE_ID), '11111');
+});
+
+test('no match reads nothing further and says so', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['findMasterRows_']));
+  const found = S.findMasterRows_(
+    fakeSheet('UPass_Master_list', [MASTER_HEADERS, r('500')]), '999999', S.CONFIG_());
+  assert.deepStrictEqual(found.rows, []);
+  assert.strictEqual(found.total, 0);
+});

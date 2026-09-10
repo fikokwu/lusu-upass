@@ -38,6 +38,12 @@ function fakeSheet(name, rows) {
     getName: () => name,
     getLastColumn: () => width,
     getLastRow: () => rows.length,
+    // One round trip, the way readObjects_ now reads: header row included,
+    // every row padded to the sheet's width.
+    getDataRange: () => ({
+      getValues: () => rows.map((r) =>
+        r.concat(new Array(width).fill('')).slice(0, width))
+    }),
     getRange: (row, colStart, numRows, numCols) => ({
       getValues: () =>
         rows.slice(row - 1, row - 1 + numRows).map((r) => {

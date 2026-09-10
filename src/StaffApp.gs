@@ -384,59 +384,108 @@ function staffBadgeFeed() {
 
 /** Look a student up by ID or name. */
 /**
- * Where a slow call spent its time.
+ * Find a student for the counter.
  *
- * Temporary and deliberately crude. A counter search reads four whole tabs and
- * walks fourteen thousand rows twice, and guessing which of those dominates is
- * how you optimise the wrong one. Logged rather than returned, so it costs the
- * page nothing.
+ * Reads the identity columns ONLY to find the match, then pulls the full rows
+ * for the handful that matched. The master is 14,000 rows by 12 columns and
+ * fetching all of it took 2.3 seconds of a 5-second search, to answer a
+ * question that needs three columns -- and at a counter that number is almost
+ * always a student number matching exactly one row.
+ *
+ * Student ID, First Name and Last Name are adjacent (columns 1-3), so the
+ * narrow read is one contiguous range and still one round trip.
+ *
+ * The overlays run on the MATCHES, not on the sheet. They only touch the badge
+ * column and a not-current flag, neither of which the search matches on, so
+ * applying them after filtering is the same answer for a fraction of the work.
  */
-function timed_(label, marks, fn) {
-  var t0 = Date.now();
-  var out = fn();
-  marks.push(label + ' ' + (Date.now() - t0) + 'ms');
-  return out;
-}
-
 function staffLookup(query) {
-  var marks = [];
-  var whole = Date.now();
-
   currentStaff_();
   var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
 
-  var read = timed_('read master', marks, function () {
-    return readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]);
-  });
-  var badges = timed_('read badges', marks, function () {
-    return readEffectiveBadges_();
-  });
-  var notCurrent = timed_('read absence', marks, function () {
-    return readNotCurrentIds_();
-  });
+  var q = String(query == null ? '' : query).trim();
+  if (!q) return { matches: [], truncated: false, total: 0 };
 
-  // Same overlay as the worklist: a counter must never be told a student has
-  // no card when the export is already sending one for them.
-  var rows = timed_('overlays', marks, function () {
-    return applyNotCurrentOverlay_(
-      applyBadgeFeedOverlay_(read.rows, badges, cfg).rows, notCurrent, cfg).rows;
-  });
-  var found = timed_('search', marks, function () {
-    return staffSearchRows_(rows, query, cfg);
-  });
-  var described = timed_('describe', marks, function () {
-    return found.matches.map(function (r) { return describeStudent_(r, cfg); });
-  });
+  var master = getMasterSheet_();
+  var found = findMasterRows_(master, q, cfg);
+  if (!found.rows.length) {
+    return { matches: [], truncated: found.truncated, total: found.total };
+  }
 
-  console.log('staffLookup ' + (Date.now() - whole) + 'ms total — ' +
-    marks.join(', ') + ' (' + read.rows.length + ' rows)');
+  // Only now, and only for what matched.
+  var rows = applyNotCurrentOverlay_(
+    applyBadgeFeedOverlay_(found.rows, readEffectiveBadges_(), cfg).rows,
+    readNotCurrentIds_(), cfg).rows;
 
   return {
-    matches: described,
+    matches: rows.map(function (r) { return describeStudent_(r, cfg); }),
     truncated: found.truncated,
     total: found.total
   };
 }
+
+/**
+ * Row objects for the students matching a counter query.
+ *
+ * Two reads: the identity columns to decide WHICH rows, then those rows in one
+ * range. The second read spans min to max of the matches, which for a student
+ * number is a single row and for a name is a handful -- and is still one round
+ * trip rather than fifty.
+ */
+function findMasterRows_(sheet, query, cfg) {
+  var map = getColumnMap_(sheet, [cfg.COL_STUDENT_ID, cfg.COL_FIRST_NAME,
+                                  cfg.COL_LAST_NAME]);
+  var idCol = map[normalize_(cfg.COL_STUDENT_ID)];
+  var firstCol = map[normalize_(cfg.COL_FIRST_NAME)];
+  var lastCol = map[normalize_(cfg.COL_LAST_NAME)];
+
+  var from = Math.min(idCol, firstCol, lastCol);
+  var to = Math.max(idCol, firstCol, lastCol);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return { rows: [], truncated: false, total: 0 };
+
+  var narrow = sheet.getRange(2, from, lastRow - 1, to - from + 1).getValues();
+
+  // Lightweight objects over the narrow read, so staffSearchRows_ stays the one
+  // place that decides what matches. Building them measured at 14ms for the
+  // whole master -- the cost was never the objects, it was fetching twelve
+  // columns to read three.
+  var idKey = normalize_(cfg.COL_STUDENT_ID);
+  var firstKey = normalize_(cfg.COL_FIRST_NAME);
+  var lastKey = normalize_(cfg.COL_LAST_NAME);
+  var slim = [];
+  for (var i = 0; i < narrow.length; i++) {
+    var o = { _row: i + 2 };
+    o[idKey] = narrow[i][idCol - from];
+    o[firstKey] = narrow[i][firstCol - from];
+    o[lastKey] = narrow[i][lastCol - from];
+    slim.push(o);
+  }
+
+  var found = staffSearchRows_(slim, query, cfg);
+  var hitRows = found.matches.map(function (r) { return r._row; });
+  var total = found.total;
+  var truncated = found.truncated;
+  if (!hitRows.length) return { rows: [], truncated: false, total: 0 };
+
+  // One range covering the matches. Scattered hits pull some rows we discard,
+  // which is still far cheaper than a call each or than the whole sheet.
+  var top = hitRows[0];
+  var bottom = hitRows[hitRows.length - 1];
+  var width = sheet.getLastColumn();
+  var block = sheet.getRange(top, 1, bottom - top + 1, width).getValues();
+
+  var keys = Object.keys(map);
+  var rows = hitRows.map(function (rowNum) {
+    var raw = block[rowNum - top];
+    var obj = { _row: rowNum };
+    keys.forEach(function (k) { obj[k] = raw[map[k] - 1]; });
+    return obj;
+  });
+
+  return { rows: rows, truncated: truncated, total: total };
+}
+
 
 /**
  * Record a badge against a student.

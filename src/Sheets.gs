@@ -87,7 +87,19 @@ function assertWritable_(sheetName) {
 function getColumnMap_(sheet, required) {
   var lastCol = sheet.getLastColumn();
   if (lastCol < 1) throw new Error('Sheet "' + sheet.getName() + '" appears to be empty.');
-  var header = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  return columnMapFrom_(sheet.getRange(1, 1, 1, lastCol).getValues()[0],
+                        sheet.getName(), required);
+}
+
+/**
+ * The same binding, from a header row already in hand. Pure.
+ *
+ * Split out because every Sheets call is a round trip and they dominate: a
+ * counter search spent 2.5 of its 5 seconds on getLastRow / getLastColumn /
+ * header reads rather than on data. readObjects_ now takes the whole sheet in
+ * ONE getDataRange() and binds from row zero of what came back.
+ */
+function columnMapFrom_(header, sheetName, required) {
 
   var map = {};
   var dupes = [];
@@ -100,14 +112,14 @@ function getColumnMap_(sheet, required) {
   });
 
   if (dupes.length) {
-    throw new Error('Sheet "' + sheet.getName() + '" has duplicate column header(s): ' +
+    throw new Error('Sheet "' + sheetName + '" has duplicate column header(s): ' +
       dupes.join(', ') + '. Column binding would be ambiguous.');
   }
 
   var missing = (required || []).filter(function (h) { return !map[normalize_(h)]; });
   if (missing.length) {
     throw new Error(
-      'Sheet "' + sheet.getName() + '" is missing required column(s): ' + missing.join(', ') +
+      'Sheet "' + sheetName + '" is missing required column(s): ' + missing.join(', ') +
       '. Found: ' + header.filter(String).join(' | ')
     );
   }
@@ -126,18 +138,26 @@ function col_(map, name) {
  * 1-based `_row` so callers can write back to the right place.
  */
 function readObjects_(sheet, required) {
-  var map = getColumnMap_(sheet, required);
-  var lastRow = sheet.getLastRow();
-  var lastCol = sheet.getLastColumn();
-  if (lastRow < 2) return { rows: [], map: map };
+  // ONE round trip. Every Sheets call crosses a network boundary, and the old
+  // shape made five per sheet -- getLastColumn, a header getValues, getLastRow,
+  // getLastColumn again, then the data. Measured on the live master that was
+  // 3,496ms for a read whose data fetch was 2,283ms: two thirds of a second
+  // spent asking the sheet about itself, three times over per search.
+  var values = sheet.getDataRange().getValues();
+  if (!values.length) {
+    throw new Error('Sheet "' + sheet.getName() + '" appears to be empty.');
+  }
 
-  var values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+  var map = columnMapFrom_(values[0], sheet.getName(), required);
+  if (values.length < 2) return { rows: [], map: map };
+
   var keys = Object.keys(map);
-  var rows = values.map(function (row, i) {
-    var obj = { _row: i + 2 };
-    keys.forEach(function (k) { obj[k] = row[map[k] - 1]; });
-    return obj;
-  });
+  var rows = [];
+  for (var i = 1; i < values.length; i++) {
+    var obj = { _row: i + 1 };
+    for (var k = 0; k < keys.length; k++) obj[keys[k]] = values[i][map[keys[k]] - 1];
+    rows.push(obj);
+  }
   return { rows: rows, map: map };
 }
 
