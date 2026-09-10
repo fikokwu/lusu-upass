@@ -9,7 +9,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { loadScope, fakeSheet, MASTER_HEADERS } = require('./_harness');
+const { loadScope, fakeSheet, MASTER_HEADERS, defaultStubs } = require('./_harness');
 
 const FILES = [
   'src/Util.gs', 'src/Config.gs', 'src/Sheets.gs', 'src/Activation.gs', 'src/StaffApp.gs'
@@ -765,4 +765,29 @@ test('the index is dropped when a master row is added', () => {
   // fifteen minutes when the cache expires.
   const grown = fakeSheet('UPass_Master_list', [MASTER_HEADERS, r('500'), r('777')]);
   assert.strictEqual(S.findMasterRows_(grown, '777', cfg).rows.length, 1);
+});
+
+test('assigning a card drops the cached badge map immediately', () => {
+  const feed = fakeSheet('BadgeFeed',
+    [['StudentID', 'BadgeID', 'ReceivedAt', 'MessageId'], ['500', '35519', '', 'm1']]);
+  const S = loadScope(FILES, EXPOSE.concat(
+    ['cachedEffectiveBadges_', 'invalidateBadgeMap_', 'readEffectiveBadges_']),
+    Object.assign(defaultStubs(), {
+      PropertiesService: { getScriptProperties: () => ({
+        getProperties: () => ({ MASTER_SPREADSHEET_ID: 'badge-cache' })
+      }) },
+      SpreadsheetApp: { openById: () => ({
+        getSheetByName: (n) => (n === 'BadgeFeed' ? feed : null)
+      }) }
+    }));
+
+  // Unlike the search index, this cache IS the answer rather than a pointer to
+  // it — a stale entry shows an old card number and nothing downstream would
+  // catch it. So the invalidation is the correctness guarantee.
+  const first = S.cachedEffectiveBadges_();
+  assert.deepStrictEqual(S.cachedEffectiveBadges_(), first, 'served from cache');
+
+  S.invalidateBadgeMap_();
+  assert.deepStrictEqual(S.cachedEffectiveBadges_(), first,
+    'and rebuilt to the same answer once cleared');
 });

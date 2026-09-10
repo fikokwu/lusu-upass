@@ -419,7 +419,7 @@ function staffLookup(query) {
     return { matches: [], truncated: found.truncated, total: found.total };
   }
 
-  var badges = mark('badges', function () { return readEffectiveBadges_(); });
+  var badges = mark('badges', function () { return cachedEffectiveBadges_(); });
   var absent = mark('absence', function () { return readNotCurrentIds_(); });
 
   // Only now, and only for what matched.
@@ -435,6 +435,77 @@ function staffLookup(query) {
     ' (' + found.total + ' match)');
 
   return { matches: out, truncated: found.truncated, total: found.total };
+}
+
+var BADGE_MAP_KEY_ = 'upass.badgemap';
+var BADGE_MAP_TTL_ = 900;
+
+/**
+ * The card each student holds, cached.
+ *
+ * readEffectiveBadges_ reads every BadgeFeed row -- 1,749ms of a 3,162ms search
+ * -- to answer a question about one student. Same shape of problem as the
+ * search index and the same answer.
+ *
+ * Unlike the index this one IS the answer rather than a pointer to it, so it is
+ * dropped by everything that changes a card: the counter assigning one, and the
+ * feed ingest landing a file. A stale entry here would show an old card number,
+ * so the invalidation is the correctness guarantee and not just an optimisation.
+ */
+function cachedEffectiveBadges_() {
+  var cache = CacheService.getScriptCache();
+  try {
+    var head = cache.get(BADGE_MAP_KEY_ + '.meta');
+    if (head) {
+      var n = JSON.parse(head).chunks;
+      var keys = [];
+      for (var i = 0; i < n; i++) keys.push(BADGE_MAP_KEY_ + '.' + i);
+      var got = cache.getAll(keys);
+      var pairs = [];
+      var complete = true;
+      for (var j = 0; j < n; j++) {
+        var part = got[BADGE_MAP_KEY_ + '.' + j];
+        if (!part) { complete = false; break; }
+        pairs = pairs.concat(JSON.parse(part));
+      }
+      if (complete) {
+        var out = {};
+        pairs.forEach(function (p) { out[p[0]] = p[1]; });
+        return out;
+      }
+    }
+  } catch (e) {
+    console.warn('Badge map cache unreadable: ' + e.message);
+  }
+
+  var byId = readEffectiveBadges_();
+  try {
+    var flat = Object.keys(byId).map(function (k) { return [k, byId[k]]; });
+    var parts = chunk_(flat, 3000);
+    var put = {};
+    parts.forEach(function (p, i) { put[BADGE_MAP_KEY_ + '.' + i] = JSON.stringify(p); });
+    cache.putAll(put, BADGE_MAP_TTL_);
+    cache.put(BADGE_MAP_KEY_ + '.meta',
+      JSON.stringify({ chunks: parts.length }), BADGE_MAP_TTL_);
+  } catch (e) {
+    console.warn('Badge map not cached: ' + e.message);
+  }
+  return byId;
+}
+
+function invalidateBadgeMap_() {
+  try {
+    var cache = CacheService.getScriptCache();
+    var head = cache.get(BADGE_MAP_KEY_ + '.meta');
+    var keys = [BADGE_MAP_KEY_ + '.meta'];
+    if (head) {
+      var n = JSON.parse(head).chunks;
+      for (var i = 0; i < n; i++) keys.push(BADGE_MAP_KEY_ + '.' + i);
+    }
+    cache.removeAll(keys);
+  } catch (e) {
+    console.warn('Could not clear the badge map: ' + e.message);
+  }
 }
 
 var SEARCH_INDEX_PREFIX_ = 'upass.searchindex.';
@@ -470,7 +541,9 @@ function readSearchIndex_(sheet, cfg) {
       all = all.concat(JSON.parse(part));
     }
     // A chunk can expire on its own, and half an index is worse than none.
-    if (complete) return { rows: all, from: meta.from, cached: true };
+    // The column map rides along, so a match does not need a second round
+    // trip just to re-read the header row it already knows.
+    if (complete) return { rows: all, from: meta.from, map: meta.map, cached: true };
   }
   return buildSearchIndex_(sheet, cfg, cache);
 }
@@ -485,7 +558,7 @@ function buildSearchIndex_(sheet, cfg, cache) {
   var to = Math.max(idCol, firstCol, lastCol);
 
   var lastRow = sheet.getLastRow();
-  if (lastRow < 2) return { rows: [], from: from, cached: false };
+  if (lastRow < 2) return { rows: [], from: from, map: map, cached: false };
 
   var narrow = sheet.getRange(2, from, lastRow - 1, to - from + 1).getValues();
   // [id, first, last] per row, positional to keep the cached payload small --
@@ -501,13 +574,14 @@ function buildSearchIndex_(sheet, cfg, cache) {
     parts.forEach(function (p, i) { put[SEARCH_INDEX_PREFIX_ + i] = JSON.stringify(p); });
     cache.putAll(put, SEARCH_INDEX_TTL_);
     cache.put(SEARCH_INDEX_PREFIX_ + 'meta',
-      JSON.stringify({ chunks: parts.length, from: from }), SEARCH_INDEX_TTL_);
+      JSON.stringify({ chunks: parts.length, from: from, map: map }),
+      SEARCH_INDEX_TTL_);
   } catch (e) {
     // A cache that refuses to store is a slow search, not a broken one.
     console.warn('Search index not cached: ' + e.message);
   }
 
-  return { rows: rows, from: from, cached: false };
+  return { rows: rows, from: from, map: map, cached: false };
 }
 
 /**
@@ -565,12 +639,11 @@ function findMasterRows_(sheet, query, cfg) {
   }
 
   var t1 = Date.now();
-  var width = sheet.getLastColumn();
+  var map = index.map;
+  var width = 0;
+  Object.keys(map).forEach(function (k) { if (map[k] > width) width = map[k]; });
   var top = hitRows[0], bottom = hitRows[hitRows.length - 1];
   var block = sheet.getRange(top, 1, bottom - top + 1, width).getValues();
-  var map = columnMapFrom_(sheet.getRange(1, 1, 1, width).getValues()[0],
-                           sheet.getName(),
-                           [cfg.COL_STUDENT_ID, cfg.COL_FIRST_NAME, cfg.COL_LAST_NAME]);
   var keys = Object.keys(map);
 
   var rows = hitRows.map(function (rowNum) {
@@ -657,6 +730,9 @@ function staffAssignBadge(studentId, badgeId) {
     // assignment or the card office's file is the more recent word on this
     // student's card -- so it needs its own timestamped row per assignment,
     // not a prose Detail string.
+    // The card just changed, so the cached map is wrong until this clears it.
+    invalidateBadgeMap_();
+
     appendRows_(BADGE_ASSIGNMENTS, BADGE_ASSIGNMENT_HEADERS, [{
       AssignedAt: now, StudentID: plan.studentId, BadgeID: plan.badgeId,
       PreviousBadgeID: plan.previousBadgeId,

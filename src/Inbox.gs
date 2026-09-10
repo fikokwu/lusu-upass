@@ -548,6 +548,7 @@ function runBadgeFeedIngest() {
 
     var merged = mergeBadgeFeed_(existing, accepted);
     if (accepted.length) {
+      invalidateBadgeMap_();
       replaceRows_('BadgeFeed', BADGE_FEED_HEADERS, merged.entries.map(function (e) {
         return { StudentID: e.studentId, BadgeID: e.badgeId,
                  ReceivedAt: e.receivedAt, MessageId: e.messageId };
