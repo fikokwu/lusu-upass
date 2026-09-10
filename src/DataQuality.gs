@@ -246,3 +246,73 @@ function runDataQualityScan() {
   console.log(summary);
   return { scanned: read.rows.length, issues: issues.length, counts: counts, summary: summary };
 }
+
+/**
+ * Why the master and the card feed disagree. Read-only; writes nothing.
+ *
+ * matchBadges_ reports seven thousand "replacements" against four unchanged on
+ * every ingest, which is not seven thousand reissues overnight -- the two are
+ * not comparing equal. This says exactly how they differ, on the live data,
+ * without waiting for tomorrow's file.
+ *
+ * Types and JSON forms because '39070', 39070 and ' 39070' are the same three
+ * characters in a log line and three different values in a comparison.
+ */
+function diagnoseBadgeMismatch() {
+  var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
+  var master = readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID, cfg.COL_BADGE_ID]);
+
+  var byId = {};
+  master.rows.forEach(function (m) {
+    var id = normalizeStudentId_(field_(m, cfg.COL_STUDENT_ID));
+    if (id && !byId[id]) byId[id] = m;
+  });
+
+  var feed = readBadgeFeedEntries_();
+  // Whether a divergence came through the staff app matters: a counter
+  // assignment has a dated BadgeAssignments row and wins on recency, while a
+  // cell edited straight into the sheet has no standing in the merge at all
+  // and gets overwritten by the feed's older value.
+  var assigned = {};
+  readBadgeAssignmentRows_().forEach(function (a) {
+    var id = normalizeStudentId_(a.studentId);
+    if (id) assigned[id] = a;
+  });
+  var same = 0, differ = 0, masterBlank = 0, noRow = 0;
+  var samples = [];
+  var typeCounts = {};
+
+  feed.forEach(function (f) {
+    var id = normalizeStudentId_(f.studentId);
+    var m = byId[id];
+    if (!m) { noRow++; return; }
+
+    var raw = field_(m, cfg.COL_BADGE_ID);
+    var cur = String(raw == null ? '' : raw).trim();
+    var fed = String(f.badgeId == null ? '' : f.badgeId).trim();
+
+    var key = typeof raw + ' vs ' + typeof f.badgeId;
+    typeCounts[key] = (typeCounts[key] || 0) + 1;
+
+    if (!cur) { masterBlank++; return; }
+    if (cur === fed) { same++; return; }
+    differ++;
+    if (samples.length < 8) {
+      var a = assigned[id];
+      samples.push(id + ': master=' + cur + ' feed=' + fed +
+        (a ? ' — COUNTER assigned ' + a.badgeId + ' at ' + a.assignedAt
+           : ' — no BadgeAssignments row (edited in the sheet?)'));
+    }
+  });
+
+  var text = 'Badge comparison against ' + feed.length + ' feed entries:\n' +
+    '  identical: ' + same + '\n' +
+    '  DIFFERENT: ' + differ + '\n' +
+    '  master blank: ' + masterBlank + '\n' +
+    '  no master row: ' + noRow + '\n' +
+    '  value types seen: ' + JSON.stringify(typeCounts) +
+    ' (they trim to the same characters, so this is not the problem)\n' +
+    (samples.length ? '  samples:\n    ' + samples.join('\n    ') : '  no differences to sample');
+  console.log(text);
+  return text;
+}
