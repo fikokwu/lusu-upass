@@ -163,6 +163,25 @@ function ensureSheet_(name, headers, ssId) {
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet.setFrozenRows(1);
+    return sheet;
+  }
+
+  // A tab written before a header was added is missing that column, and every
+  // append then throws "missing required column(s)" -- at the counter, on a
+  // path that was working yesterday, for a column nobody has typed into yet.
+  // Adding a header to one of OUR tabs is a routine change and must not become
+  // a manual spreadsheet edit before the app works again.
+  //
+  // Appended, never reordered or renamed: existing rows keep their data where
+  // it is, and the new column is simply blank behind them.
+  var have = {};
+  sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getValues()[0]
+    .forEach(function (h) { if (String(h).trim()) have[normalize_(h)] = true; });
+
+  var missing = (headers || []).filter(function (h) { return !have[normalize_(h)]; });
+  if (missing.length) {
+    sheet.getRange(1, sheet.getLastColumn() + 1, 1, missing.length)
+      .setValues([missing]);
   }
   return sheet;
 }

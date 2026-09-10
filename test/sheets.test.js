@@ -244,3 +244,36 @@ test('describeSetup_ explains the disabled student page rather than flagging it 
   assert.strictEqual(r.ready, true, 'a disabled student page is correct, not an error');
   assert.ok(r.notes.some((n) => /\?page=staff/.test(n)));
 });
+
+test('a header added since the tab was created is appended, not fatal', () => {
+  // ManualAdditions existed before Status and Level were added to its headers.
+  // Every append then threw "missing required column(s)" at the counter, on a
+  // path that worked yesterday, for columns nobody had typed into yet.
+  const written = [];
+  const existing = {
+    getName: () => 'ManualAdditions',
+    getLastRow: () => 3,
+    getLastColumn: () => 5,
+    setFrozenRows: () => {},
+    getRange: (row, col, nRows, nCols) => ({
+      getValues: () => [['AddedAt', 'StudentID', 'FirstName', 'LastName', 'Campus']],
+      setValues: (v) => { written.push({ col: col, values: v[0] }); }
+    })
+  };
+
+  const S = harness.loadScope(FILES, EXPOSE.concat(['ensureSheet_']),
+    Object.assign(harness.defaultStubs(), {
+      PropertiesService: { getScriptProperties: () => ({
+        getProperties: () => ({ MASTER_SPREADSHEET_ID: 'ensure-test' })
+      }) },
+      SpreadsheetApp: { openById: () => ({ getSheetByName: () => existing }) }
+    }));
+
+  S.ensureSheet_('ManualAdditions',
+    ['AddedAt', 'StudentID', 'FirstName', 'LastName', 'Campus', 'Status', 'Level']);
+
+  assert.strictEqual(written.length, 1);
+  assert.strictEqual(written[0].col, 6, 'appended after the last column');
+  assert.deepStrictEqual(written[0].values, ['Status', 'Level'],
+    'only what was missing, in order, and nothing renamed or moved');
+});
