@@ -249,12 +249,13 @@ function staffRecordOptIn(studentId, amount, method, reference, note) {
 
   return withLock_(function () {
     var master = getMasterSheet_();
-    // SLBUS is in the list because a tuition payment writes it — see
-    // OPTIN_TUITION_METHODS. Bound by name so a rename fails loudly here
-    // rather than writing the amount into nothing.
-    var read = readObjects_(master,
-      [cfg.COL_STUDENT_ID, cfg.COL_OPTIN_FEE, cfg.COL_SLBUS, cfg.COL_ENROL_TYPE]);
-    var plan = validateOptIn_(studentId, amount, method, read.rows, cfg);
+    // One student's row, located through the cached index and read fresh —
+    // reading all fourteen thousand to write one cell cost three seconds at
+    // the counter. findMasterRows_ binds every column, so SLBUS and the rest
+    // are still bound by name and a rename still fails loudly.
+    var found = findMasterRows_(master, String(studentId), cfg);
+    var read = { map: found.map };
+    var plan = validateOptIn_(studentId, amount, method, found.rows, cfg);
 
     // THE INTERLOCK. Everything above this line is a read.
     assertWritable_(cfg.MASTER_SHEET_NAME);
@@ -311,9 +312,9 @@ function staffRecordOptOut(studentId, reason, amount, note) {
 
   return withLock_(function () {
     var master = getMasterSheet_();
-    var read = readObjects_(master,
-      [cfg.COL_STUDENT_ID, cfg.COL_OPTIN_FEE, cfg.COL_ENROL_TYPE]);
-    var plan = validateOptOut_(studentId, reason, read.rows, cfg);
+    var found = findMasterRows_(master, String(studentId), cfg);
+    var read = { map: found.map };
+    var plan = validateOptOut_(studentId, reason, found.rows, cfg);
 
     // THE INTERLOCK. Everything above this line is a read.
     assertWritable_(cfg.MASTER_SHEET_NAME);
@@ -472,11 +473,12 @@ function staffSetEnrolType(studentId, value, note) {
 
   return withLock_(function () {
     var master = getMasterSheet_();
-    var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_ENROL_TYPE]);
+    var found = findMasterRows_(master, String(studentId), cfg);
+    var read = { map: found.map };
 
     var id = normalizeStudentId_(studentId);
     var target = null;
-    read.rows.forEach(function (r) {
+    found.rows.forEach(function (r) {
       if (!target && normalizeStudentId_(field_(r, cfg.COL_STUDENT_ID)) === id) target = r;
     });
     if (!target) throw new Error('Student ' + id + ' is not in the master list.');

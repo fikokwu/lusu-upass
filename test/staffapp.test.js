@@ -791,3 +791,38 @@ test('assigning a card drops the cached badge map immediately', () => {
   assert.deepStrictEqual(S.cachedEffectiveBadges_(), first,
     'and rebuilt to the same answer once cleared');
 });
+
+test('a card held by someone else is refused from the index, then verified', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['findBadgeHolder_', 'invalidateSearchIndex_']));
+  const cfg = S.CONFIG_();
+  const sheet = fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    r('500'),
+    r('501', { badge: '35519' })
+  ]);
+
+  const holder = S.findBadgeHolder_(sheet, '35519', '500', cfg);
+  assert.ok(holder, 'the conflict is found');
+  assert.strictEqual(S.normalizeStudentId_(S.field_(holder, cfg.COL_STUDENT_ID)), '501');
+
+  // Their own card is not a conflict with themselves.
+  assert.strictEqual(S.findBadgeHolder_(sheet, '35519', '501', cfg), null);
+  // Nobody holds this one.
+  assert.strictEqual(S.findBadgeHolder_(sheet, '99999', '500', cfg), null);
+});
+
+test('a stale index never refuses somebody a card they can have', () => {
+  const S = loadScope(FILES, EXPOSE.concat(['findBadgeHolder_']));
+  const cfg = S.CONFIG_();
+
+  // Warm the index while 501 holds the card...
+  const before = fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    r('500'), r('501', { badge: '35519' })]);
+  assert.ok(S.findBadgeHolder_(before, '35519', '500', cfg));
+
+  // ...then 501 gives it up. The index still says they hold it, so the
+  // candidate row is re-read before anybody is refused.
+  const after = fakeSheet('UPass_Master_list', [MASTER_HEADERS,
+    r('500'), r('501', { badge: '' })]);
+  assert.strictEqual(S.findBadgeHolder_(after, '35519', '500', cfg), null,
+    'nobody is refused a card over a stale cache');
+});

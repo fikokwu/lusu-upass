@@ -150,7 +150,7 @@ function describeStudent_(row, cfg) {
  * assigning one card to two students hands the second student's access to the
  * first — and the export deduplicates, so it would never show up as an error.
  */
-function validateBadgeAssignment_(studentId, badgeId, rows, cfg) {
+function validateBadgeAssignment_(studentId, badgeId, rows, cfg, conflictRow) {
   var id = normalizeStudentId_(studentId);
 
   // Typed or scanned, the value goes through the same cleanup. A reader that
@@ -174,13 +174,17 @@ function validateBadgeAssignment_(studentId, badgeId, rows, cfg) {
     );
   }
 
+  // The caller decides HOW it found these -- the whole sheet in a test, an
+  // index lookup at the counter -- and this decides what they mean.
   var target = null;
-  var conflict = null;
+  var conflict = conflictRow || null;
   rows.forEach(function (r) {
     var rid = normalizeStudentId_(field_(r, cfg.COL_STUDENT_ID));
     if (rid === id && !target) target = r;
-    var rb = String(field_(r, cfg.COL_BADGE_ID) == null ? '' : field_(r, cfg.COL_BADGE_ID)).trim();
-    if (rb === badge && rid !== id && !conflict) conflict = r;
+    if (conflictRow === undefined) {
+      var rb = String(field_(r, cfg.COL_BADGE_ID) == null ? '' : field_(r, cfg.COL_BADGE_ID)).trim();
+      if (rb === badge && rid !== id && !conflict) conflict = r;
+    }
   });
 
   if (!target) throw new Error('Student ' + id + ' is not in the master list.');
@@ -550,12 +554,17 @@ function readSearchIndex_(sheet, cfg) {
 
 function buildSearchIndex_(sheet, cfg, cache) {
   var map = getColumnMap_(sheet, [cfg.COL_STUDENT_ID, cfg.COL_FIRST_NAME,
-                                  cfg.COL_LAST_NAME]);
+                                  cfg.COL_LAST_NAME, cfg.COL_BADGE_ID]);
   var idCol = map[normalize_(cfg.COL_STUDENT_ID)];
   var firstCol = map[normalize_(cfg.COL_FIRST_NAME)];
   var lastCol = map[normalize_(cfg.COL_LAST_NAME)];
-  var from = Math.min(idCol, firstCol, lastCol);
-  var to = Math.max(idCol, firstCol, lastCol);
+  var badgeCol = map[normalize_(cfg.COL_BADGE_ID)];
+  // The card is in here so the duplicate-card guard can be answered without a
+  // second pass over the sheet. It widens the range to the whole row, which
+  // costs nothing: the read is priced per ROW, which is the entire finding
+  // this cache exists because of.
+  var from = Math.min(idCol, firstCol, lastCol, badgeCol);
+  var to = Math.max(idCol, firstCol, lastCol, badgeCol);
 
   var lastRow = sheet.getLastRow();
   if (lastRow < 2) return { rows: [], from: from, map: map, cached: false };
@@ -565,7 +574,7 @@ function buildSearchIndex_(sheet, cfg, cache) {
   // a keyed object roughly triples it and CacheService caps a key at 100KB.
   var rows = narrow.map(function (r) {
     return [String(r[idCol - from]), String(r[firstCol - from]),
-            String(r[lastCol - from])];
+            String(r[lastCol - from]), String(r[badgeCol - from]).trim()];
   });
 
   try {
@@ -670,7 +679,50 @@ function findMasterRows_(sheet, query, cfg) {
   console.log('  findMasterRows_ — index ' + tIndex + 'ms' +
     (index.cached ? ' (cached)' : ' (rebuilt)') + ', rows ' + (Date.now() - t1) + 'ms');
 
-  return { rows: rows, truncated: found.truncated, total: found.total };
+  return { rows: rows, map: map, truncated: found.truncated, total: found.total };
+}
+
+/**
+ * Who else already holds this card. Returns null when nobody does.
+ *
+ * THE GUARD BETWEEN ONE STUDENT AND ANOTHER'S ACCESS, so read what it can and
+ * cannot promise. The index proposes a candidate; the candidate's row is then
+ * read FRESH and re-checked, so a false accusation is impossible -- nobody is
+ * ever refused a card over a stale cache.
+ *
+ * A false negative is possible in one narrow case: a card assigned to somebody
+ * else in the last few minutes by a path that failed to drop the index. Every
+ * path that writes a card does drop it, and computeActivation_'s DUPLICATE_BADGE
+ * plus the data-quality scan both still catch it afterwards -- this is the
+ * first of three, not the only one.
+ */
+function findBadgeHolder_(sheet, badge, exceptId, cfg) {
+  var wanted = String(badge == null ? '' : badge).trim();
+  if (!wanted) return null;
+
+  var index = readSearchIndex_(sheet, cfg);
+  var want = normalizeStudentId_(exceptId);
+
+  for (var i = 0; i < index.rows.length; i++) {
+    if (index.rows[i][3] !== wanted) continue;
+    if (normalizeStudentId_(index.rows[i][0]) === want) continue;
+
+    // Confirm against the sheet before refusing anybody.
+    var rowNum = i + 2;
+    var width = 0;
+    Object.keys(index.map).forEach(function (k) {
+      if (index.map[k] > width) width = index.map[k];
+    });
+    var raw = sheet.getRange(rowNum, 1, 1, width).getValues()[0];
+    var obj = { _row: rowNum };
+    Object.keys(index.map).forEach(function (k) { obj[k] = raw[index.map[k] - 1]; });
+
+    var stillHolds =
+      String(field_(obj, cfg.COL_BADGE_ID) == null ? '' : field_(obj, cfg.COL_BADGE_ID)).trim() === wanted &&
+      normalizeStudentId_(field_(obj, cfg.COL_STUDENT_ID)) !== want;
+    if (stillHolds) return obj;
+  }
+  return null;
 }
 
 
@@ -688,13 +740,21 @@ function staffAssignBadge(studentId, badgeId) {
 
   return withLock_(function () {
     var master = getMasterSheet_();
-    var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_BADGE_ID]);
-    // Validate against master ⊕ feed so the duplicate guard sees cards issued
-    // by the card office too — assigning one that is already in the feed would
-    // otherwise pass here and hand one student's access to another. The write
-    // below still targets the master row, which the overlay preserves as _row.
-    var plan = validateBadgeAssignment_(studentId, badgeId,
-      applyBadgeFeedOverlay_(read.rows, readEffectiveBadges_(), cfg).rows, cfg);
+    // One student, not fourteen thousand. The row comes back fresh and
+    // re-checked; see findMasterRows_.
+    var found = findMasterRows_(master, String(studentId), cfg);
+    var read = { map: found.map };
+
+    // Still validated against master ⊕ feed, so the duplicate guard sees cards
+    // issued by the card office too — assigning one already in the feed would
+    // otherwise pass and hand one student's access to another.
+    var rows = applyBadgeFeedOverlay_(found.rows, cachedEffectiveBadges_(), cfg).rows;
+
+    var scannedBadge = normaliseScannedBadge_(badgeId, cfg.FACILITY_CODES,
+      cfg.MIN_BADGE_DIGITS, cfg.MAX_BADGE_DIGITS).badgeId;
+    var conflict = findBadgeHolder_(master, scannedBadge, studentId, cfg);
+
+    var plan = validateBadgeAssignment_(studentId, badgeId, rows, cfg, conflict);
 
     // THE INTERLOCK. Everything above this line is a read.
     assertWritable_(cfg.MASTER_SHEET_NAME);
@@ -892,9 +952,11 @@ function staffAddStudent(fields) {
 
   return withLock_(function () {
     var master = getMasterSheet_();
-    var read = readObjects_(master, [cfg.COL_STUDENT_ID, cfg.COL_FIRST_NAME,
-      cfg.COL_LAST_NAME, cfg.COL_CAMPUS]);
-    var plan = validateNewStudent_(fields, read.rows, cfg);
+    // Only to prove the student is NOT already there, so the one row the index
+    // points at is the whole question.
+    var found = findMasterRows_(master, String((fields || {}).studentId || ''), cfg);
+    var read = { map: found.map };
+    var plan = validateNewStudent_(fields, found.rows, cfg);
 
     // THE INTERLOCK. Everything above this line is a read.
     assertWritable_(cfg.MASTER_SHEET_NAME);
