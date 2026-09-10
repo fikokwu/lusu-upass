@@ -383,18 +383,56 @@ function staffBadgeFeed() {
 }
 
 /** Look a student up by ID or name. */
+/**
+ * Where a slow call spent its time.
+ *
+ * Temporary and deliberately crude. A counter search reads four whole tabs and
+ * walks fourteen thousand rows twice, and guessing which of those dominates is
+ * how you optimise the wrong one. Logged rather than returned, so it costs the
+ * page nothing.
+ */
+function timed_(label, marks, fn) {
+  var t0 = Date.now();
+  var out = fn();
+  marks.push(label + ' ' + (Date.now() - t0) + 'ms');
+  return out;
+}
+
 function staffLookup(query) {
+  var marks = [];
+  var whole = Date.now();
+
   currentStaff_();
   var cfg = requireConfig_(['MASTER_SPREADSHEET_ID']);
-  var read = readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]);
+
+  var read = timed_('read master', marks, function () {
+    return readObjects_(getMasterSheet_(), [cfg.COL_STUDENT_ID]);
+  });
+  var badges = timed_('read badges', marks, function () {
+    return readEffectiveBadges_();
+  });
+  var notCurrent = timed_('read absence', marks, function () {
+    return readNotCurrentIds_();
+  });
+
   // Same overlay as the worklist: a counter must never be told a student has
   // no card when the export is already sending one for them.
-  var rows = applyNotCurrentOverlay_(
-    applyBadgeFeedOverlay_(read.rows, readEffectiveBadges_(), cfg).rows,
-    readNotCurrentIds_(), cfg).rows;
-  var found = staffSearchRows_(rows, query, cfg);
+  var rows = timed_('overlays', marks, function () {
+    return applyNotCurrentOverlay_(
+      applyBadgeFeedOverlay_(read.rows, badges, cfg).rows, notCurrent, cfg).rows;
+  });
+  var found = timed_('search', marks, function () {
+    return staffSearchRows_(rows, query, cfg);
+  });
+  var described = timed_('describe', marks, function () {
+    return found.matches.map(function (r) { return describeStudent_(r, cfg); });
+  });
+
+  console.log('staffLookup ' + (Date.now() - whole) + 'ms total — ' +
+    marks.join(', ') + ' (' + read.rows.length + ' rows)');
+
   return {
-    matches: found.matches.map(function (r) { return describeStudent_(r, cfg); }),
+    matches: described,
     truncated: found.truncated,
     total: found.total
   };
