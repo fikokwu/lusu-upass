@@ -421,7 +421,8 @@ test('a card corrected at the counter survives the next morning\'s file', () => 
     [{ studentId: '500', badgeId: '35519', receivedAt: nextMorning, messageId: 'm2' }]);
 
   const merged = S.mergeBadgeSources_(feed.entries,
-    [{ studentId: '500', badgeId: '77777', assignedAt: counterFix }]);
+    [{ studentId: '500', badgeId: '77777', assignedAt: counterFix,
+       previousBadgeId: '35519' }]);
 
   assert.strictEqual(merged.byId['500'], '77777',
     'the counter saw the card; the file only repeated itself');
@@ -437,8 +438,11 @@ test('but a genuine reissue still beats the counter', () => {
     [{ studentId: '500', badgeId: '35519', receivedAt: new Date('2026-01-15'), messageId: 'm1' }],
     [{ studentId: '500', badgeId: '88888', receivedAt: nextMorning, messageId: 'm2' }]);
 
+  // previousBadgeId is what the record said when staff looked: 35519. The feed
+  // now says 88888, so the card office has moved on and that is real news.
   const merged = S.mergeBadgeSources_(feed.entries,
-    [{ studentId: '500', badgeId: '77777', assignedAt: counterFix }]);
+    [{ studentId: '500', badgeId: '77777', assignedAt: counterFix,
+       previousBadgeId: '35519' }]);
 
   assert.strictEqual(merged.byId['500'], '88888',
     'a card that actually changed is news, and the student is carrying it');

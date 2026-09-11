@@ -375,16 +375,42 @@ test('a replacement issued at the counter beats an older card office record', ()
   assert.strictEqual(m.counts.counter, 1);
 });
 
-test('a newer card office record beats an older counter assignment', () => {
+test('a card office that has CHANGED ITS MIND beats the counter', () => {
   const S = load();
-  // The rule is "most recent wins", not "the counter is authoritative" -- or
-  // the card office could never correct a number mis-keyed at the desk.
+  // Not "most recent wins" any more: every row of a feed file carries the same
+  // timestamp whether or not that student's card moved, so the feed always
+  // looked newer and overwrote every correction made at the desk.
+  //
+  // What counts is whether the card office has said something NEW since a
+  // person looked at the physical card. PreviousBadgeID is what the record
+  // said at that moment.
+  const a = assigned('2348', '42286', new Date('2026-08-20T09:00:00Z'));
+  a.previousBadgeId = '11111';        // what the feed said when staff looked
   const m = S.mergeBadgeSources_(
-    [feed('2348', '35519', new Date('2026-08-28T14:00:00Z'))],
-    [assigned('2348', '42286', new Date('2026-08-20T09:00:00Z'))]
-  );
-  assert.strictEqual(m.byId['2348'], '35519');
-  assert.strictEqual(m.counts.feed, 1);
+    [feed('2348', '35519', new Date('2026-08-28T14:00:00Z'))], [a]);
+  assert.strictEqual(m.byId['2348'], '35519', 'the feed moved 11111 -> 35519');
+});
+
+test('a card office repeating itself does NOT beat the counter', () => {
+  const S = load();
+  // The same file arriving again is not new information, however recent its
+  // timestamp. This is the case that was overwriting real corrections every
+  // morning while the student stood there holding the card we had just seen.
+  const a = assigned('2348', '42286', new Date('2026-08-20T09:00:00Z'));
+  a.previousBadgeId = '35519';        // the feed said this then, and still does
+  const m = S.mergeBadgeSources_(
+    [feed('2348', '35519', new Date('2026-09-11T08:30:00Z'))], [a]);
+  assert.strictEqual(m.byId['2348'], '42286', 'the counter saw the card');
+  assert.strictEqual(m.counts.counter, 1);
+});
+
+test('a first issue goes to the counter, who had the card in hand', () => {
+  const S = load();
+  const a = assigned('2348', '42286', new Date('2026-08-20T09:00:00Z'));
+  a.previousBadgeId = '';             // nothing on file when they looked
+  const m = S.mergeBadgeSources_(
+    [feed('2348', '35519', new Date('2026-09-11T08:30:00Z'))], [a]);
+  assert.strictEqual(m.byId['2348'], '42286');
 });
 
 test('a tie goes to the counter', () => {
@@ -403,7 +429,7 @@ test('an undated record loses to a dated one', () => {
     [assigned('2348', '42286', '')]
   );
   assert.strictEqual(m.byId['2348'], '35519',
-    'an undated row must never outrank a dated one');
+    'an undated row is not a record of anything and must not outrank the feed');
 });
 
 test('the merge normalises IDs on both sides and drops empty cards', () => {

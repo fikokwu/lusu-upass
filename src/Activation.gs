@@ -847,44 +847,81 @@ var BADGE_ASSIGNMENT_HEADERS =
  */
 function mergeBadgeSources_(feedEntries, assignments, cfg) {
   var conf = cfg || CONFIG_();
-  var best = {};
   var counts = { feed: 0, counter: 0, superseded: 0, implausible: 0 };
 
-  function consider(rawId, badgeId, at, source) {
-    var id = normalizeStudentId_(rawId);
-    var badge = String(badgeId == null ? '' : badgeId).trim();
-    if (!id || !badge) return;
-
-    // A badge the export would reject must not win here either. One student
-    // carries a counter assignment of '0' -- however it got recorded, letting
-    // it outrank a real card would displace a working credential with one that
+  function usable(badgeId) {
+    var b = String(badgeId == null ? '' : badgeId).trim();
+    if (!b) return '';
+    // A badge the export would reject must not win here either. Letting one
+    // outrank a real card would displace a working credential with one that
     // cannot be sent, and the student would go inactive as BADGE_NOT_PLAUSIBLE
-    // holding a card that had been fine. Skipped, so the other source stands.
-    if (!isPlausibleBadgeId_(badge, conf.MIN_BADGE_DIGITS, conf.MAX_BADGE_DIGITS)) {
+    // holding a card that had been fine.
+    if (!isPlausibleBadgeId_(b, conf.MIN_BADGE_DIGITS, conf.MAX_BADGE_DIGITS)) {
       counts.implausible++;
-      return;
+      return '';
     }
-
-    var t = toTime_(at);
-    var held = best[id];
-    // >= so the counter, applied second, takes a tie.
-    if (held && !(t >= held.at)) return;
-    if (held) counts.superseded++;
-    best[id] = { badgeId: badge, at: t, source: source };
+    return b;
   }
 
+  // What the card office currently says.
+  var feed = {};
   (feedEntries || []).forEach(function (e) {
-    consider(e.studentId, e.badgeId, e.receivedAt, 'feed');
+    var id = normalizeStudentId_(e.studentId);
+    var b = usable(e.badgeId);
+    if (id && b) feed[id] = b;
   });
+
+  // The counter's latest word per student, and what the record said when they
+  // said it. Latest by timestamp, and the counter is applied second so it also
+  // takes a tie.
+  var counter = {};
   (assignments || []).forEach(function (a) {
-    consider(a.studentId, a.badgeId, a.assignedAt, 'counter');
+    var id = normalizeStudentId_(a.studentId);
+    var b = usable(a.badgeId);
+    if (!id || !b) return;
+    var t = toTime_(a.assignedAt);
+    var held = counter[id];
+    if (held && t < held.at) return;
+    counter[id] = { badgeId: b, at: t, was: String(a.previousBadgeId || '').trim() };
   });
 
   var byId = {};
-  Object.keys(best).forEach(function (id) {
-    byId[id] = best[id].badgeId;
-    counts[best[id].source]++;
+  Object.keys(feed).forEach(function (id) { byId[id] = feed[id]; counts.feed++; });
+
+  Object.keys(counter).forEach(function (id) {
+    var c = counter[id];
+    var f = feed[id];
+
+    // NOT A DATE COMPARISON, deliberately. ReceivedAt records when a FILE
+    // arrived, and every entry in a file carries the same timestamp whether or
+    // not that student's card moved -- so the feed always looked newer than any
+    // assignment and every card corrected at the counter was overwritten by the
+    // next morning's run.
+    //
+    // The question that actually matters has nothing to do with time: has the
+    // card office CHANGED ITS MIND since a person looked at the physical card?
+    // PreviousBadgeID is what the record said at that moment, so:
+    //
+    //   feed still says what it said then  -> it has learned nothing; counter wins
+    //   feed says something else           -> a reissue; the feed wins
+    //
+    // A first issue (nothing on file when the counter looked) also goes to the
+    // counter: they had the card in their hand.
+    // An assignment with no usable date is not a record of anything -- most
+    // likely a row typed straight into the tab -- and must not outrank the
+    // card office.
+    if (!c.at) return;
+
+    var feedHasMovedOn = f && c.was && f !== c.was && f !== c.badgeId;
+    if (feedHasMovedOn) return;
+
+    if (byId[id] !== c.badgeId) {
+      if (byId[id]) { counts.superseded++; counts.feed--; }
+      counts.counter++;
+    }
+    byId[id] = c.badgeId;
   });
+
   return { byId: byId, counts: counts };
 }
 

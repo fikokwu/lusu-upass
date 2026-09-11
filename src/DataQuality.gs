@@ -310,10 +310,13 @@ function diagnoseBadgeMismatch() {
   // value into the master -- so master and feed agree again and the assignment
   // that was overwritten leaves no trace in a master-vs-feed diff. Counting
   // BadgeAssignments the master no longer reflects is the only way to see them.
-  var byFeed = {};
+  var byFeed = {}, feedAt = {};
   feed.forEach(function (f) {
     var id = normalizeStudentId_(f.studentId);
-    if (id) byFeed[id] = String(f.badgeId == null ? '' : f.badgeId).trim();
+    if (id) {
+      byFeed[id] = String(f.badgeId == null ? '' : f.badgeId).trim();
+      feedAt[id] = f.receivedAt;
+    }
   });
 
   var lost = [], honoured = 0, gone = 0;
@@ -324,8 +327,13 @@ function diagnoseBadgeMismatch() {
     if (!m) { gone++; return; }
     var cur = String(field_(m, cfg.COL_BADGE_ID) == null ? '' : field_(m, cfg.COL_BADGE_ID)).trim();
     if (cur === want) { honoured++; return; }
-    lost.push(id + ': counter assigned ' + want + ' at ' + a.assignedAt +
-      ', master now ' + cur + (byFeed[id] === cur ? ' (the FEED value)' : ''));
+    var fe = feedAt[id];
+    lost.push(id + ': counter ' + want + ' @ ' + a.assignedAt +
+      ' (' + toTime_(a.assignedAt) + ')' +
+      ' | feed ' + (byFeed[id] || '-') + ' @ ' + (fe === undefined ? 'NO FEED ROW' : fe) +
+      ' (' + toTime_(fe) + ')' +
+      ' | master ' + cur +
+      ' -> ' + (toTime_(fe) >= toTime_(a.assignedAt) ? 'FEED wins' : 'COUNTER should win'));
   });
 
   var tz = '(unknown)';
