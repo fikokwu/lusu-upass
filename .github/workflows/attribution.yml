@@ -1,0 +1,44 @@
+name: Attribution
+
+# Claude works in this repo but is not credited as a contributor. GitHub builds
+# the contributor list from commit authors and Co-authored-by trailers, so fail
+# on any commit that names Claude in either.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  no-claude-credit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Check commits
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            range="$BASE..$HEAD"
+          elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$SHA"
+          else
+            range="$SHA"   # first push or force push: check everything reachable
+          fi
+          hits=$(git log --format='%h%x09%an <%ae>%x09%cn <%ce>%x09%(trailers:key=Co-authored-by,valueonly,separator=%x2C )' "$range" \
+            | grep -iE 'anthropic\.com|claude\[bot\]' || true)
+          if [ -n "$hits" ]; then
+            echo "::error::These commits credit Claude, which would list it as a contributor:"
+            echo "$hits"
+            echo "Drop the Co-Authored-By trailer (git commit --amend or git rebase) before merging."
+            exit 1
+          fi
+          echo "No commit in $range credits Claude."

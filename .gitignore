@@ -1,9 +1,12 @@
 # clasp credentials — NEVER commit
 .clasprc.json
 
+# The production script ID stays local; copy .clasp.json.example
+.clasp.json
+
 # Real export files -- a legacy or built LakeheadTransitCards.txt is ~4,300
-# live PIM credentials for real students. Kept out of git even though the repo
-# is private: a credential list is not something to have a history of.
+# live PIM credentials for real students. This repo is public, and a
+# credential list is not something to have a history of anyway.
 *.txt
 !requirements.txt
 
