@@ -1149,16 +1149,4 @@ alternative — `executeAs: USER_DEPLOYING` — is cheaper but changes what
 identity model rests on that call. Decide it before Phase 7 comes on, not
 during.
 
-## Claude in GitHub
 
-Mention `@claude` in an issue, a PR comment or a review to hand Claude a task;
-it answers in the thread and can push a branch. Each new PR also gets a Claude
-review, focused on student-facing correctness, the write interlocks and data
-leaks. Only the owner and collaborators can trigger either. Both workflows need
-a `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`
-repository secret.
-
-Claude is not credited as a contributor. Its commits are authored by the
-repository owner, `.claude/settings.json` turns off the Co-Authored-By trailer
-for anyone using Claude Code here, and `attribution.yml` fails any commit that
-credits Claude.
