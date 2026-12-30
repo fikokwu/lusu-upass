@@ -1,7 +1,7 @@
 # LUSU U-Pass — v2
 
 Badge activation pipeline for the Lakehead University Student Union U-Pass.
-Replaces the frozen legacy Apps Script, which stays live until cutover.
+Replaces the frozen legacy Apps Script.
 
 ## The one rule
 
